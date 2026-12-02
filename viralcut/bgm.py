@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import utils
-from .config import DATA_DIR
+from .config import DATA_DIR, ffmpeg
 
 BGM_DIR = DATA_DIR / "bgm"
 META_PATH = BGM_DIR / "tracks.json"
@@ -19,6 +20,73 @@ ALLOWED_SUFFIXES = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
 MAX_BYTES = 100 * 1024 * 1024  # 100 МБ
 
 _LOCK = threading.Lock()
+
+BUILTIN_TRACKS = [
+    {
+        "id": "builtin_ambient_pad",
+        "name": "Глубокий эмбиент (встроенный)",
+        "file": "builtin_ambient_pad.m4a",
+        "duration": 24.0,
+        "builtin": True,
+        "lavfi": (
+            "aevalsrc=exprs="
+            "'0.12*sin(2*PI*110*t)+0.09*sin(2*PI*164.81*t)+0.07*sin(2*PI*220*t)+0.05*sin(2*PI*261.63*t)*sin(2*PI*0.125*t)':"
+            "s=48000:d=24,lowpass=f=1100,afade=t=in:st=0:d=1.2,afade=t=out:st=22.5:d=1.5"
+        ),
+    },
+    {
+        "id": "builtin_lofi_pulse",
+        "name": "Тёплый Lo-Fi пульс (встроенный)",
+        "file": "builtin_lofi_pulse.m4a",
+        "duration": 24.0,
+        "builtin": True,
+        "lavfi": (
+            "aevalsrc=exprs="
+            "'(0.11*sin(2*PI*130.81*t)+0.08*sin(2*PI*196*t)+0.06*sin(2*PI*246.94*t))*(0.65+0.35*sin(2*PI*1.333*t))':"
+            "s=48000:d=24,lowpass=f=1400,afade=t=in:st=0:d=0.8,afade=t=out:st=22.8:d=1.2"
+        ),
+    },
+    {
+        "id": "builtin_dark_synth",
+        "name": "Тёмный синт-дрон (встроенный)",
+        "file": "builtin_dark_synth.m4a",
+        "duration": 24.0,
+        "builtin": True,
+        "lavfi": (
+            "aevalsrc=exprs="
+            "'(0.13*sin(2*PI*82.41*t)+0.08*sin(2*PI*123.47*t)+0.05*sin(2*PI*164.81*t))*(0.7+0.3*sin(2*PI*0.5*t))':"
+            "s=48000:d=24,lowpass=f=900,afade=t=in:st=0:d=1.0,afade=t=out:st=22.8:d=1.2"
+        ),
+    },
+]
+
+
+def _ensure_builtin(spec: Dict[str, Any]) -> Optional[Path]:
+    with _LOCK:
+        BGM_DIR.mkdir(parents=True, exist_ok=True)
+        path = BGM_DIR / spec["file"]
+        if path.is_file() and path.stat().st_size > 4000:
+            return path
+        tmp = BGM_DIR / f".{spec['id']}.{os.urandom(3).hex()}.tmp.m4a"
+        cmd = [
+            ffmpeg(), "-y", "-v", "error",
+            "-f", "lavfi", "-i", spec["lavfi"],
+            "-t", str(int(spec["duration"])),
+            "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", str(tmp),
+        ]
+        proc = utils.run(cmd, timeout=30)
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size < 2000:
+            fallback = [
+                ffmpeg(), "-y", "-v", "error",
+                "-f", "lavfi", "-i", f"sine=frequency=196:duration={int(spec['duration'])}",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", str(tmp),
+            ]
+            proc = utils.run(fallback, timeout=30)
+        if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size >= 2000:
+            os.replace(tmp, path)
+            return path
+        tmp.unlink(missing_ok=True)
+        return None
 
 
 def _load_meta() -> List[Dict[str, Any]]:
@@ -39,7 +107,7 @@ def _save_meta(items: List[Dict[str, Any]]) -> None:
 
 
 def list_tracks() -> List[Dict[str, Any]]:
-    """Возвращает список загруженных треков фоновой музыки."""
+    """Возвращает список загруженных и встроенных треков фоновой музыки."""
     with _LOCK:
         items = _load_meta()
     out: List[Dict[str, Any]] = []
@@ -52,8 +120,20 @@ def list_tracks() -> List[Dict[str, Any]]:
             "name": item.get("name") or path.stem,
             "duration": round(float(item.get("duration") or 0), 1),
             "size": path.stat().st_size,
+            "builtin": False,
             "url": f"/api/bgm/{item['id']}/audio",
             "created_at": item.get("created_at") or 0,
+        })
+    for spec in BUILTIN_TRACKS:
+        path = BGM_DIR / spec["file"]
+        out.append({
+            "id": spec["id"],
+            "name": spec["name"],
+            "duration": float(spec["duration"]),
+            "size": path.stat().st_size if path.is_file() else 0,
+            "builtin": True,
+            "url": f"/api/bgm/{spec['id']}/audio",
+            "created_at": 0,
         })
     return out
 
@@ -63,6 +143,9 @@ def resolve_path(track_id: Optional[str]) -> Optional[Path]:
     tid = str(track_id or "").strip()
     if not tid:
         return None
+    for spec in BUILTIN_TRACKS:
+        if spec["id"] == tid:
+            return _ensure_builtin(spec)
     with _LOCK:
         items = _load_meta()
     for item in items:
@@ -116,7 +199,7 @@ def add_track(filename: str, data_path: Path, name: Optional[str] = None) -> Dic
 
 def delete_track(track_id: str) -> bool:
     tid = str(track_id or "").strip()
-    if not tid:
+    if not tid or any(spec["id"] == tid for spec in BUILTIN_TRACKS):
         return False
     removed = False
     with _LOCK:

@@ -475,6 +475,7 @@ def _settings(opts: Dict[str, Any]) -> Dict[str, Any]:
         "sub_free": opts.get("sub_free"),
         "sub_speed": opts.get("sub_speed", "calm"),
         "sub_anim": opts.get("sub_anim", "pop"),
+        "sub_style": opts.get("sub_style", "classic"),
         "sub_outline": bool(opts.get("sub_outline", True)),
         "sub_outline_width": int(opts.get("sub_outline_width", 7)),
         "sub_outline_color": opts.get("sub_outline_color", "#000000"),
@@ -486,6 +487,8 @@ def _settings(opts: Dict[str, Any]) -> Dict[str, Any]:
         "bgm": bgm.normalize_config(opts.get("bgm")),
         "punch_in_zoom": bool(opts.get("punch_in_zoom", False)),
         "auto_dual_split": bool(opts.get("auto_dual_split", True)),
+        "speed": round(max(0.8, min(1.5, float(opts.get("speed", 1.0) or 1.0))), 2),
+        "loudnorm": bool(opts.get("loudnorm", True)),
     }
 
 
@@ -716,7 +719,29 @@ def _render_live_clip(workdir: Path, clip: Dict[str, Any], win_start: float,
               "end": float(w["end"]) - win_start - start} for w in clip["words"]]
     virtual = {**clip, "start": 0.0, "end": end - start, "words": words}
     try:
-        pipeline._render_one(src, workdir, virtual, settings, None, {**(opts or {}), "audio_track": 0},
+        live_opts = {**(opts or {}), "audio_track": 0}
+        if live_opts.get("auto_stream_split") and not (
+            isinstance(live_opts.get("pip"), dict) and (live_opts["pip"].get("cam") or live_opts["pip"].get("cam_corner"))
+        ):
+            try:
+                from . import pip as _pip
+
+                found_cam = _pip.detect_facecam(src, samples=12)
+                if found_cam:
+                    live_pip = _pip.normalize_pip_config({
+                        **(live_opts.get("pip") or {}),
+                        "enabled": True,
+                        "layout": "split_top",
+                        "split_ratio": (live_opts.get("pip") or {}).get("split_ratio") or 0.38,
+                        "cam": found_cam,
+                        "cam_corner": found_cam.get("corner"),
+                    })
+                    live_opts["pip"] = live_pip
+                    if isinstance(opts, dict):
+                        opts["pip"] = live_pip
+            except Exception:
+                pass
+        pipeline._render_one(src, workdir, virtual, settings, None, live_opts,
                              clip_updates=clip_updates, timeline_offset=float(clip["start"]))
     finally:
         src.unlink(missing_ok=True)

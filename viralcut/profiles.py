@@ -218,11 +218,11 @@ def normalize_watermark(raw: Any) -> Optional[Dict[str, Any]]:
 
 def normalize_profile_config(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Приводит конфиг Brand Kit к валидному словарю настроек проекта/клипа."""
-    from . import game_layer as _gl
+    from . import game_layer as _gl, pip as _pip, render as _render
 
     src = dict(raw or {})
     aspect = str(src.get("aspect") or "9:16")
-    if aspect not in ("9:16", "1:1", "16:9", "4:5"):
+    if aspect not in _render.ASPECTS:
         aspect = "9:16"
     mode = str(src.get("mode") or "auto")
     if mode not in ("auto", "blur", "crop"):
@@ -306,6 +306,7 @@ def normalize_profile_config(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "sub_free": sub_free,
         "sub_speed": sub_speed,
         "sub_anim": sub_anim,
+        "sub_style": str(src.get("sub_style") or "classic") if str(src.get("sub_style") or "classic") in subtitles.SUB_STYLES else "classic",
         "accent": accent,
         "uppercase": bool(src.get("uppercase", True)),
         "show_hook": bool(src.get("show_hook", True)),
@@ -322,7 +323,11 @@ def normalize_profile_config(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "bgm": bgm.normalize_config(src.get("bgm")),
         "punch_in_zoom": bool(src.get("punch_in_zoom", False)),
         "auto_dual_split": bool(src.get("auto_dual_split", True)),
+        "auto_stream_split": bool(src.get("auto_stream_split", False)),
+        "pip": _pip.normalize_pip_config(src.get("pip")) if isinstance(src.get("pip"), dict) else None,
         "bot_deliver": bool(src.get("bot_deliver", False)),
+        "speed": round(max(0.8, min(1.5, float(src.get("speed", 1.0) or 1.0))), 2),
+        "loudnorm": bool(src.get("loudnorm", True)),
     }
 
 

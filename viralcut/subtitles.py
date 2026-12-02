@@ -10,17 +10,25 @@ PLAY_W, PLAY_H = 1080, 1920
 
 ASPECT_RES = {
     "9:16": (1080, 1920),
+    "4:5": (1080, 1350),
     "1:1": (1080, 1080),
     "16:9": (1920, 1080),
-    "4:5": (1080, 1350),
+    "3:4": (1080, 1440),
+    "2:3": (1080, 1620),
+    "4:3": (1440, 1080),
+    "21:9": (2560, 1080),
 }
 # Масштаб шрифта относительно вертикального эталона 9:16, чтобы субтитры
 # оставались читаемыми и пропорциональными в квадратном и горизонтальном кадре.
 ASPECT_FONT_SCALE = {
     "9:16": 1.0,
+    "2:3": 0.96,
+    "3:4": 0.92,
     "4:5": 0.90,
     "1:1": 0.80,
+    "4:3": 0.79,
     "16:9": 0.78,
+    "21:9": 0.76,
 }
 
 ACCENT_PALETTE = {
@@ -47,7 +55,8 @@ ACCENT_PALETTE = {
     "white": ("#FFFFFF", "&HFFFFFF&"),
 }
 ACCENTS = {key: value[1] for key, value in ACCENT_PALETTE.items()}
-ANIMATIONS = ("pop", "none", "fade", "slide", "bounce")
+ANIMATIONS = ("pop", "wordpop", "bounce", "slide", "fade", "none")
+SUB_STYLES = ("classic", "plate", "neon", "shadow", "minimal")
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -199,8 +208,8 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{font_family},{sub_size},{sub_primary},{sub_secondary},{outline_color},&H78000000,0,0,0,0,100,100,1,0,1,{outline},{shadow},2,{margin_lr},{margin_lr},{margin_v_sub},1
-Style: Hook,{font_family},{hook_size},&H00FFFFFF,&H00FFFFFF,{outline_color},&H50000000,0,0,0,0,100,100,0.5,0,1,{hook_outline},{shadow},8,{margin_lr},{margin_lr},{margin_v_hook},1
+Style: Sub,{font_family},{sub_size},{sub_primary},{sub_secondary},{outline_color},{sub_back},0,0,0,0,100,100,1,0,{border_style},{outline},{shadow},2,{margin_lr},{margin_lr},{margin_v_sub},1
+Style: Hook,{font_family},{hook_size},&H00FFFFFF,&H00FFFFFF,{hook_outline_color},&H50000000,0,0,0,0,100,100,0.5,0,1,{hook_outline},{hook_shadow},8,{margin_lr},{margin_lr},{margin_v_hook},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -468,6 +477,7 @@ def build_ass(words: List[Dict[str, Any]], clip_start: float, clip_end: float,
               speed: str = "calm",
               aspect: str = "9:16",
               animation: str = "pop",
+              sub_style: str = "classic",
               outline_enabled: bool = True,
               outline_width: int = 7,
               outline_color: str = "#000000",
@@ -493,20 +503,51 @@ def build_ass(words: List[Dict[str, Any]], clip_start: float, clip_end: float,
     anim = str(animation or "pop").strip().lower()
     if anim not in ANIMATIONS:
         anim = "pop"
+    style_kind = str(sub_style or "classic").strip().lower()
+    if style_kind not in SUB_STYLES:
+        style_kind = "classic"
 
     preset = SPEED_PRESETS.get(str(speed), SPEED_PRESETS["calm"])
     raw_ow = max(0, min(14, int(outline_width))) if outline_enabled else 0
     outline = int(round(raw_ow * font_scale)) if raw_ow > 0 else 0
     hook_outline = max(0, int(round((raw_ow + 1) * font_scale))) if raw_ow > 0 else 0
-    shadow = max(1, int(round(3 * font_scale))) if outline_enabled else 2
+    shadow = max(2, int(round(4 * font_scale))) if outline_enabled else 2
+    hook_shadow = shadow
+    border_style = 1
+    sub_outline_col = ass_outline_color
+    sub_back = "&H78000000"
+    style_blur = "\\blur0.5"
+
+    if style_kind == "plate":
+        border_style = 3
+        outline = max(10, int(round(14 * font_scale)))
+        sub_outline_col = "&H520A0A0B"
+        sub_back = "&H520A0A0B"
+        shadow = 0
+        style_blur = ""
+    elif style_kind == "neon":
+        outline = max(3, int(round(max(4, raw_ow) * font_scale)))
+        shadow = 0
+        style_blur = "\\blur0.4"
+    elif style_kind == "shadow":
+        outline = max(1, int(round(2 * font_scale))) if outline_enabled else 0
+        shadow = max(4, int(round(6 * font_scale)))
+        sub_back = "&H50000000"
+        style_blur = "\\blur0.8"
+    elif style_kind == "minimal":
+        outline = max(1, int(round(2 * font_scale))) if outline_enabled else 0
+        shadow = max(1, int(round(2 * font_scale)))
+        style_blur = "\\blur0.4"
+
     margin_lr = int(round(play_w * (70.0 / 1080.0)))
     margin_v_sub = int(round(play_h * (320.0 / 1920.0)))
     margin_v_hook = int(round(play_h * (240.0 / 1920.0)))
     header = ASS_HEADER.format(
         play_w=play_w, play_h=play_h,
         font_family=info["family"], sub_size=size, hook_size=hook_size_eff,
-        outline=outline, hook_outline=hook_outline, shadow=shadow,
-        outline_color=ass_outline_color,
+        outline=outline, hook_outline=hook_outline, shadow=shadow, hook_shadow=hook_shadow,
+        outline_color=sub_outline_col, hook_outline_color=ass_outline_color,
+        sub_back=sub_back, border_style=border_style,
         margin_lr=margin_lr, margin_v_sub=margin_v_sub, margin_v_hook=margin_v_hook,
         sub_primary=style_primary, sub_secondary="&H00FFFFFF",
     )
@@ -555,8 +596,9 @@ def build_ass(words: List[Dict[str, Any]], clip_start: float, clip_end: float,
         hook_pos = (f"\\an2\\pos({play_w // 2},{hook_y_bottom})" if position == "top"
                     else f"\\an8\\pos({play_w // 2},{hook_y_top})")
         events.append(
-            f"Dialogue: 1,{ass_time(start)},{ass_time(end)},Hook,,0,0,0,,"
-            f"{{{hook_pos}\\fad(180,220){hook_size_tag}\\fscx104\\fscy104}}"
+            f"Dialogue: 2,{ass_time(start)},{ass_time(end)},Hook,,0,0,0,,"
+            f"{{{hook_pos}\\fad(160,220){hook_size_tag}\\blur0.5"
+            f"\\fscx88\\fscy88\\t(0,120,\\fscx105\\fscy105)\\t(120,210,\\fscx100\\fscy100)}}"
             f"{body}"
         )
 
@@ -619,31 +661,76 @@ def build_ass(words: List[Dict[str, Any]], clip_start: float, clip_end: float,
         size_tag = f"\\fs{max(36, int(round(size * shrink)))}" if shrink < 0.995 else ""
         fade_limit = max(0, round((cue_end - cue_start) * 200))
         pos_eff = pos
+
+        def _emit_line(ev_start: float, ev_end: float, ev_pos: str, ev_tags: str, ev_body: str) -> None:
+            if style_kind == "neon":
+                glow_bord = max(6, outline + 5)
+                events.append(
+                    f"Dialogue: 0,{ass_time(ev_start)},{ass_time(ev_end)},Sub,,0,0,0,,"
+                    f"{{{ev_pos}{ev_tags}\\1a&HFF&\\3c{accent_color}\\bord{glow_bord}\\blur6\\shad0}}{ev_body}"
+                )
+                events.append(
+                    f"Dialogue: 1,{ass_time(ev_start)},{ass_time(ev_end)},Sub,,0,0,0,,"
+                    f"{{{ev_pos}{ev_tags}}}{ev_body}"
+                )
+            else:
+                events.append(
+                    f"Dialogue: 0,{ass_time(ev_start)},{ass_time(ev_end)},Sub,,0,0,0,,"
+                    f"{{{ev_pos}{ev_tags}}}{ev_body}"
+                )
+
+        if anim == "wordpop":
+            # Пословное динамичное выделение: активное слово вспыхивает цветом акцента и пружинисто увеличивается.
+            for wi, word in enumerate(cue):
+                w_start = cue_start if wi == 0 else max(cue_start, float(word["start"]))
+                nxt_start = float(cue[wi + 1]["start"]) if wi + 1 < len(cue) else cue_end
+                w_end = max(w_start + 0.04, min(cue_end, nxt_start))
+                wp_lines: List[str] = []
+                for group in line_groups:
+                    line_parts: List[str] = []
+                    for ti in group:
+                        tok = tokens[ti]
+                        if ti == wi:
+                            line_parts.append(
+                                f"{{\\1c{accent_color}\\fscx113\\fscy113\\t(0,95,\\fscx106\\fscy106)}}"
+                                f"{tok}{{\\fscx100\\fscy100\\1c&H00FFFFFF&}}"
+                            )
+                        elif ti < wi:
+                            line_parts.append(f"{{\\1c&H00FFFFFF&}}{tok}")
+                        else:
+                            line_parts.append(f"{{\\1c&H00D4D4D8&}}{tok}")
+                    wp_lines.append(" ".join(line_parts))
+                wp_body = "\\N".join(wp_lines)
+                fi = min(65, max(0, round((w_end - w_start) * 400))) if wi == 0 else 0
+                fo = min(90, max(0, round((w_end - w_start) * 400))) if wi == len(cue) - 1 else 0
+                fad_tag = f"\\fad({fi},{fo})" if (fi or fo) else ""
+                intro_scale = "\\fscx90\\fscy90\\t(0,90,\\fscx100\\fscy100)" if wi == 0 else ""
+                wp_tags = f"{fad_tag}{size_tag}{style_blur}{intro_scale}"
+                _emit_line(w_start, w_end, pos_eff, wp_tags, wp_body)
+            continue
+
         if anim == "none":
-            tags = f"{size_tag}"
+            tags = f"{size_tag}{style_blur}"
         elif anim == "fade":
             fi = min(max(140, fade_in), fade_limit)
             fo = min(max(160, fade_out), fade_limit)
-            tags = f"\\fad({fi},{fo}){size_tag}"
+            tags = f"\\fad({fi},{fo}){size_tag}{style_blur}"
         elif anim == "slide":
             m_pos = re.search(r"\\pos\((\d+),(\d+)\)", pos)
             if m_pos:
                 px, py = int(m_pos.group(1)), int(m_pos.group(2))
-                dy = max(14, int(round(play_h * 0.018)))
-                move_tag = f"\\move({px},{min(play_h - 10, py + dy)},{px},{py},0,180)"
+                dy = max(18, int(round(play_h * 0.022)))
+                move_tag = f"\\move({px},{min(play_h - 10, py + dy)},{px},{py},0,175)"
                 pos_eff = re.sub(r"\\pos\(\d+,\d+\)", lambda _m, mt=move_tag: mt, pos)
-            tags = f"\\fad({min(120, fade_limit)},{min(fade_out, fade_limit)}){size_tag}"
+            tags = f"\\fad({min(120, fade_limit)},{min(fade_out, fade_limit)}){size_tag}{style_blur}"
         elif anim == "bounce":
             tags = (f"\\fad({min(fade_in, fade_limit)},{min(fade_out, fade_limit)})"
-                    f"{size_tag}"
-                    f"\\fscx84\\fscy84\\t(0,115,\\fscx110\\fscy110)\\t(115,220,\\fscx100\\fscy100)")
-        else:  # pop (default)
+                    f"{size_tag}{style_blur}"
+                    f"\\fscx80\\fscy80\\t(0,105,\\fscx112\\fscy112)\\t(105,215,\\fscx100\\fscy100)")
+        else:  # pop (default) — сочный пружинистый вылет 84% -> 109% -> 100%
             tags = (f"\\fad({min(fade_in, fade_limit)},{min(fade_out, fade_limit)})"
-                    f"{size_tag}"
-                    f"\\fscx106\\fscy106\\t(0,170,\\fscx100\\fscy100)")
-        events.append(
-            f"Dialogue: 0,{ass_time(cue_start)},{ass_time(cue_end)},Sub,,0,0,0,,"
-            f"{{{pos_eff}{tags}}}{body}"
-        )
+                    f"{size_tag}{style_blur}"
+                    f"\\fscx84\\fscy84\\t(0,95,\\fscx109\\fscy109)\\t(95,185,\\fscx100\\fscy100)")
+        _emit_line(cue_start, cue_end, pos_eff, tags, body)
 
     return header + "\n".join(events) + "\n"

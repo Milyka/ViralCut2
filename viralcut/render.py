@@ -19,7 +19,16 @@ from . import reframe as _reframe
 from .reframe import crop_expressions
 from .utils import MediaError, probe, run, subprocess_kwargs
 
-ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080), "4:5": (1080, 1350)}
+ASPECTS = {
+    "9:16": (1080, 1920),
+    "4:5": (1080, 1350),
+    "1:1": (1080, 1080),
+    "16:9": (1920, 1080),
+    "3:4": (1080, 1440),
+    "2:3": (1080, 1620),
+    "4:3": (1440, 1080),
+    "21:9": (2560, 1080),
+}
 
 
 _FONTS_LOGGED: List[bool] = []
@@ -170,6 +179,9 @@ def _hw_args(encoder: str, crf: int, quality: str = "balanced") -> List[str]:
 
     if encoder == "h264_qsv":
         return ["-c:v", encoder, "-global_quality", str(crf), "-pix_fmt", "nv12"]
+    if encoder == "h264_mf":
+        br = {"fast": "6M", "high": "12M"}.get(quality, "8M")
+        return ["-c:v", encoder, "-b:v", br, "-pix_fmt", "nv12"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
             "-profile:v", "high", "-pix_fmt", "yuv420p"]
 
@@ -217,7 +229,7 @@ def hw_cached() -> Optional[str]:
 def _find_hw_encoder(excluded: Tuple[str, ...] = ()) -> Optional[str]:
     """Ищет рабочий кодировщик. Вызывается под _HW_LOCK."""
     preferred = {"darwin": ["h264_videotoolbox"],
-                 "win32": ["h264_nvenc", "h264_amf", "h264_qsv"],
+                 "win32": ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"],
                  "linux": ["h264_nvenc", "h264_qsv"]}.get(sys.platform, [])
     # Выбор пользователя: дискретная карта (NVENC/AMF) или встроенная (Quick Sync)
     try:
@@ -426,14 +438,22 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
                 intro_asset_id: Optional[str] = None,
                 outro_asset_id: Optional[str] = None,
                 bgm: Optional[Dict[str, Any]] = None,
-                punch_in_zoom: bool = False) -> Dict[str, Any]:
+                punch_in_zoom: bool = False,
+                speed: float = 1.0,
+                loudnorm: bool = True) -> Dict[str, Any]:
     """Рендерит вертикальный/горизонтальный клип из окна исходника.
 
-    Поддерживает: вырезание пауз (spans), 2-speaker dual_split, Split-Screen (game_layer),
-    хук punch-in зум, водяной знак (watermark), BGM с sidechain авто-приглушением и
-    видео-бамперы интро/аутро.
+    Поддерживает: вырезание пауз (spans), скорость 0.8x–1.5x, loudnorm -14 LUFS,
+    2-speaker dual_split, Split-Screen (game_layer), хук punch-in зум, водяной знак,
+    BGM с sidechain авто-приглушением и видео-бамперы интро/аутро.
     """
     w, h = ASPECTS.get(aspect, ASPECTS["9:16"])
+    try:
+        spd = round(max(0.8, min(1.5, float(speed or 1.0))), 2)
+    except (TypeError, ValueError):
+        spd = 1.0
+    has_speed = abs(spd - 1.0) >= 0.01
+    use_loudnorm = bool(loudnorm)
     segments = _cut_spans(spans, clip_start, clip_end)
     if segments:
         duration = max(0.4, round(sum(seg["end"] - seg["start"] for seg in segments), 3))
@@ -443,6 +463,7 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
         duration = max(0.4, clip_end - clip_start)
         base = clip_start
         input_len = duration
+    out_duration = max(0.4, round(duration / spd, 3)) if has_speed else duration
     info = probe(source)
     try:
         from . import settings as app_settings
@@ -501,26 +522,33 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
         except Exception:
             outro_path = None
     has_bumpers = bool(intro_path or outro_path)
-    total_duration = duration + (float(intro_info.get("duration") or 0.0) if intro_path else 0.0) + (
+    total_duration = out_duration + (float(intro_info.get("duration") or 0.0) if intro_path else 0.0) + (
         float(outro_info.get("duration") or 0.0) if outro_path else 0.0
     )
 
     sharpen_base = info["width"] < w * 0.75
     audio_only = not info.get("has_video", bool(info["width"] and info["height"]))
 
+    pip_layout = str((pip or {}).get("layout") or "overlay").strip().lower()
     pip_cam = (pip or {}).get("cam") if (pip and pip.get("enabled", True) and not game_cfg and not audio_only) else None
     corner = (pip or {}).get("cam_corner")
     if pip_cam is None and corner and pip and pip.get("enabled", True) and not game_cfg and not audio_only:
-        share = float((pip or {}).get("cam_share", 0.3))
-        side = max(64, int(round(min(info["width"], info["height"]) * share)))
-        margin = int(round(min(info["width"], info["height"]) * 0.02))
-        cx = margin if "left" in corner else info["width"] - side - margin
-        cy = margin if "top" in corner else info["height"] - side - margin
-        pip_cam = {"x": cx, "y": cy, "w": side, "h": side}
+        share = float((pip or {}).get("cam_share", 0.28))
+        if pip_layout == "split_top":
+            from . import pip as _pip
+
+            pip_cam = _pip.corner_cam_box(info["width"], info["height"], str(corner), share=share)
+        else:
+            side = max(64, int(round(min(info["width"], info["height"]) * share)))
+            margin = int(round(min(info["width"], info["height"]) * 0.02))
+            cx = margin if "left" in corner else info["width"] - side - margin
+            cy = margin if "top" in corner else info["height"] - side - margin
+            pip_cam = {"x": cx, "y": cy, "w": side, "h": side}
+    is_stream_split = bool(not audio_only and not game_cfg and pip_cam and pip_layout == "split_top")
     pip_size = int(round(min(w, h) * float((pip or {}).get("size", 0.28))))
     pip_size -= pip_size % 2
     pip_mask = None
-    if not audio_only and pip_cam and pip_size >= 64:
+    if not audio_only and not is_stream_split and pip_cam and pip_size >= 64:
         from . import pip as _pip
 
         pip_mask = _pip.ensure_mask(pip_size, int((pip or {}).get("radius", 20)))
@@ -569,13 +597,31 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             and path_used.get("top") and path_used.get("bottom")
         )
         if audio_only:
-            parts = [f"color=c=#0f0e16:s={w}x{target_h}:r=30:d={duration:.3f}[base]"]
+            parts = [f"color=c=#0f0e16:s={w}x{target_h}:r=30:d={out_duration:.3f}[base]"]
             prefix = ""
         else:
             sharp = sharpen_base
             src = "[vsrc]" if segments else "[0:v]"
             prefix = _video_spans_graph(segments, base) + ";" if segments else ""
-            if is_dual_split:
+            if has_speed:
+                prefix += f"{src}setpts=PTS/{spd:.4f}[_vspd];"
+                src = "[_vspd]"
+            if is_stream_split and pip_cam:
+                from . import pip as _pip
+
+                parts = [
+                    _pip.build_stream_split_filters(
+                        pip_cam,
+                        w,
+                        h,
+                        split_ratio=float((pip or {}).get("split_ratio") or 0.38),
+                        content_fit=str((pip or {}).get("content_fit") or "cover"),
+                        src=src,
+                        source_w=int(info["width"] or 1920),
+                        source_h=int(info["height"] or 1080),
+                    )
+                ]
+            elif is_dual_split:
                 half_h = h // 2
                 half_h -= half_h % 2
                 bot_half_h = h - half_h
@@ -643,7 +689,7 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
         cur_v = "[base]"
 
         # Плавный хук punch-in zoom (1.0 -> 1.08 за первые 3 сек) до субтитров
-        if punch_in_zoom and not audio_only and not game_cfg and not is_dual_split:
+        if punch_in_zoom and not audio_only and not game_cfg and not is_dual_split and not is_stream_split:
             parts.append(
                 f"{cur_v}fps=30,zoompan="
                 f"z='if(lte(on,90),1+0.08*(on/90),max(1,1.08-0.08*((on-90)/45)))':"
@@ -688,20 +734,25 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     measured = (_measure_loudness(source, base, input_len, audio_track, segments or None)
-                if info["has_audio"] else None)
+                if info["has_audio"] and use_loudnorm else None)
 
     def _audio_filter() -> str:
-        if measured:
-            text = (
-                "loudnorm=I=-14:TP=-1.5:LRA=11"
-                f":measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
-                f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
-                f":offset={measured['target_offset']}:linear=true"
-            )
-        else:
-            text = "loudnorm=I=-14:TP=-1.5:LRA=11"
-        fade_out = max(0.0, duration - 0.06)
-        return text + f",afade=t=in:st=0:d=0.03,afade=t=out:st={fade_out:.3f}:d=0.05"
+        chain: List[str] = []
+        if use_loudnorm:
+            if measured:
+                chain.append(
+                    "loudnorm=I=-14:TP=-1.5:LRA=11"
+                    f":measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
+                    f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
+                    f":offset={measured['target_offset']}:linear=true"
+                )
+            else:
+                chain.append("loudnorm=I=-14:TP=-1.5:LRA=11")
+        if has_speed:
+            chain.append(f"atempo={spd:.4f}")
+        fade_out = max(0.0, out_duration - 0.06)
+        chain.append(f"afade=t=in:st=0:d=0.03,afade=t=out:st={fade_out:.3f}:d=0.05")
+        return ",".join(chain)
 
     _AFMT = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
@@ -730,13 +781,13 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             except Exception:
                 eff_game_start = 0.0
             built += ["-stream_loop", "-1", "-ss", f"{eff_game_start:.2f}",
-                      "-t", f"{duration + 1.0:.3f}", "-i", str(game_path)]
+                      "-t", f"{out_duration + 1.0:.3f}", "-i", str(game_path)]
             if game_cfg.get("audio"):
                 game_has_audio = bool(g_info.get("has_audio"))
         if wm_cfg and wm_path is not None:
             built += ["-i", str(wm_path)]
         if bgm_cfg and bgm_path is not None:
-            built += ["-stream_loop", "-1", "-t", f"{duration + 1.0:.3f}", "-i", str(bgm_path)]
+            built += ["-stream_loop", "-1", "-t", f"{out_duration + 1.0:.3f}", "-i", str(bgm_path)]
         if intro_path is not None:
             built += ["-i", str(intro_path)]
         if outro_path is not None:
@@ -762,9 +813,9 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
 
             if has_bgm:
                 vol_db = float(bgm_cfg["volume_db"])
-                bgm_fo = max(0.0, duration - 1.0)
+                bgm_fo = max(0.0, out_duration - 1.0)
                 graph += (
-                    f";[{bgm_idx}:a]atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,{_AFMT},"
+                    f";[{bgm_idx}:a]atrim=0:{out_duration:.3f},asetpts=PTS-STARTPTS,{_AFMT},"
                     f"volume={vol_db:.1f}dB,afade=t=in:st=0:d=0.6,afade=t=out:st={bgm_fo:.3f}:d=1.0[bgm_pre]"
                 )
                 drop_db = max(0.0, vol_db - float(bgm_cfg.get("duck_db", -22.0)))
@@ -809,7 +860,7 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             elif game_has_audio:
                 audio_map = "[agame]"
             else:
-                graph += f";anullsrc=r=48000:cl=stereo:d={duration:.3f}[asilent]"
+                graph += f";anullsrc=r=48000:cl=stereo:d={out_duration:.3f}[asilent]"
                 audio_map = "[asilent]"
 
         # Склейка интро/аутро вокруг основного клипа (после прожига ASS на основном клипе)
@@ -853,7 +904,7 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             built += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
         else:
             built += ["-an"]
-        out_t = total_duration if has_bumpers else duration
+        out_t = total_duration if has_bumpers else out_duration
         built += ["-threads", str(resources.ffmpeg_threads())] + video_args + [
             "-r", "30", "-t", f"{out_t:.3f}", "-movflags", "+faststart"]
         if not has_bumpers:
@@ -885,7 +936,7 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             cmd = _compose(_video_args(encoder, crf, preset, rq), filters, staged)
             if os.environ.get("VIRALCUT_DEBUG_RENDER"):
                 print("[render] cmd:", " ".join(cmd), file=sys.stderr, flush=True)
-            encode_dur = total_duration if has_bumpers else duration
+            encode_dur = total_duration if has_bumpers else out_duration
             code, tail, stop_reason = _run_encode(cmd, encode_dur, on_progress if attempt == 0 else None)
             tail_text = "".join(tail)
             if stop_reason and not ((try_other_gpu or notify_gpu_fallback) and encoder):
@@ -908,7 +959,7 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
             raise MediaError("Не удалось отрендерить клип: " + tail_text[-600:] + hint)
         if stop_reason:
             raise MediaError(f"Рендер остановлен: {stop_reason}. Попробуйте ещё раз.")
-    return {"path": out_path, "duration": round(duration, 2), "width": w, "height": h}
+    return {"path": out_path, "duration": round(out_duration, 2), "width": w, "height": h}
 
 
 def snapshot(source: Path, out: Path, t: float = 0.0, width: int = 900) -> Path:
@@ -963,5 +1014,111 @@ def make_filmstrip(source: Path, out_path: Path, start: float, end: float,
         raise MediaError("Не удалось собрать ленту кадров")
     tmp.replace(out_path)
     return out_path
+
+
+def extract_waveform(source: Path, start: float, end: float,
+                     buckets: int = 120, audio_track: int = 0) -> List[float]:
+    """Извлекает нормализованную огибающую звука (0..1) для таймлайна редактора."""
+    import array
+
+    n_buckets = max(24, min(300, int(buckets or 120)))
+    dur = max(0.5, float(end) - float(start))
+    cmd = [
+        ffmpeg(), "-hide_banner", "-v", "error",
+        "-ss", f"{max(0.0, float(start)):.3f}", "-t", f"{dur:.3f}",
+        "-i", str(source),
+        "-map", f"0:a:{max(0, int(audio_track))}?",
+        "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1",
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=max(20.0, dur * 0.6),
+            **subprocess_kwargs(),
+        )
+    except Exception:
+        return [0.0] * n_buckets
+    raw = proc.stdout or b""
+    if proc.returncode != 0 or len(raw) < 4:
+        return [0.0] * n_buckets
+    if len(raw) % 2:
+        raw = raw[:-1]
+    samples = array.array("h")
+    samples.frombytes(raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    total = len(samples)
+    if total < n_buckets:
+        return [0.0] * n_buckets
+    step = total / n_buckets
+    rms_vals: List[float] = []
+    for i in range(n_buckets):
+        lo = int(i * step)
+        hi = max(lo + 1, int((i + 1) * step))
+        chunk = samples[lo:hi]
+        acc = 0.0
+        for s in chunk:
+            acc += float(s) * float(s)
+        rms_vals.append(math.sqrt(acc / max(1, len(chunk))))
+    ordered = sorted(rms_vals)
+    p95 = ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))]
+    scale = max(1.0, p95, ordered[-1] * 0.65)
+    return [round(min(1.0, v / scale), 3) for v in rms_vals]
+
+
+def benchmark_encoders() -> Dict[str, Any]:
+    """Замеряет скорость 5с 1080×1920 кодирования: CPU (libx264) против доступного GPU."""
+    candidates = {
+        "darwin": ["h264_videotoolbox"],
+        "win32": ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"],
+        "linux": ["h264_nvenc", "h264_qsv"],
+    }.get(sys.platform, [])
+
+    with _HW_LOCK:
+        if "encoders" not in _HW_CACHE:
+            try:
+                proc = run([ffmpeg(), "-hide_banner", "-encoders"])
+                _HW_CACHE["encoders"] = (proc.stdout or "") + (proc.stderr or "")
+            except Exception:
+                _HW_CACHE["encoders"] = ""
+        available_text = _HW_CACHE["encoders"]
+        working_gpu = [name for name in candidates if name in available_text and _hw_works(name)]
+
+    gpu_enc = working_gpu[0] if working_gpu else None
+
+    def _bench_one(enc: Optional[str], out_file: Path) -> int:
+        t0 = time.monotonic()
+        v_args = _video_args(enc, 21, "veryfast", "balanced")
+        cmd = [
+            ffmpeg(), "-y", "-hide_banner", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30",
+            "-t", "5", *v_args, "-an", str(out_file),
+        ]
+        proc = run(cmd, timeout=90)
+        if proc.returncode != 0 or not out_file.is_file() or out_file.stat().st_size < 4096:
+            raise MediaError(f"Энкодер {enc or 'libx264'} завершился с ошибкой")
+        return max(1, int(round((time.monotonic() - t0) * 1000)))
+
+    with tempfile.TemporaryDirectory(prefix=".krlz-bench-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        cpu_ms = _bench_one(None, tmp / "cpu.mp4")
+        gpu_ms: Optional[int] = None
+        if gpu_enc:
+            try:
+                # Короткий прогрев контекста драйвера
+                _bench_one(gpu_enc, tmp / "gpu_warm.mp4")
+                gpu_ms = _bench_one(gpu_enc, tmp / "gpu.mp4")
+            except Exception:
+                gpu_ms = None
+                gpu_enc = None
+
+    ratio = round(cpu_ms / gpu_ms, 1) if (gpu_ms and gpu_ms > 0) else None
+    return {
+        "cpu_encoder": "libx264",
+        "cpu_ms": cpu_ms,
+        "gpu_encoder": gpu_enc,
+        "gpu_ms": gpu_ms,
+        "ratio": ratio,
+        "available_gpu": working_gpu,
+    }
 
 

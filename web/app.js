@@ -273,11 +273,14 @@ const state = {
     subOffset: 0,
     subSpeed: "calm",
     subAnim: "pop",
+    subStyle: "classic",
     subOutline: true,
     subOutlineWidth: 7,
     subOutlineColor: "#000000",
     language: "auto",
     cutPauses: false,
+    speed: 1.0,
+    loudnorm: true,
     cookies: "",
     aiMode: false,
     aiPrompt: "",
@@ -706,10 +709,13 @@ function heroOptions() {
     sub_offset: state.opts.subOffset,
     sub_speed: state.opts.subSpeed,
     sub_anim: state.opts.subAnim || "pop",
+    sub_style: state.opts.subStyle || "classic",
     sub_outline: state.opts.subOutline !== false,
     sub_outline_width: Number(state.opts.subOutlineWidth ?? 7),
     sub_outline_color: state.opts.subOutlineColor || "#000000",
     cut_pauses: state.opts.cutPauses,
+    speed: Number(state.opts.speed || 1.0),
+    loudnorm: state.opts.loudnorm !== false,
     language: state.opts.language || "auto",
     cookies_browser: state.opts.cookies,
     ai_mode: useLlm,
@@ -723,6 +729,16 @@ function heroOptions() {
     bgm: state.opts.bgm || null,
     punch_in_zoom: Boolean(state.opts.punchInZoom),
     auto_dual_split: state.opts.autoDualSplit !== false,
+    auto_stream_split: Boolean(state.opts.autoStreamSplit),
+    pip: state.opts.autoStreamSplit
+      ? {
+          enabled: true,
+          layout: "split_top",
+          split_ratio: Number(state.opts.streamSplitRatio || 0.38),
+          content_fit: state.opts.streamContentFit || "cover",
+          ...(state.opts.streamCamCorner ? { cam_corner: state.opts.streamCamCorner } : {}),
+        }
+      : (state.opts.pip || null),
     bot_deliver: Boolean(state.opts.botDeliver),
   };
 }
@@ -1705,15 +1721,23 @@ $("#main").addEventListener("click", async (e) => {
 
 const PREVIEW_ASPECTS = {
   "9:16": [1080, 1920],
-  "16:9": [1920, 1080],
-  "1:1": [1080, 1080],
   "4:5": [1080, 1350],
+  "1:1": [1080, 1080],
+  "16:9": [1920, 1080],
+  "3:4": [1080, 1440],
+  "2:3": [1080, 1620],
+  "4:3": [1440, 1080],
+  "21:9": [2560, 1080],
 };
 const PREVIEW_FONT_SCALE = {
   "9:16": 1.0,
+  "2:3": 0.96,
+  "3:4": 0.92,
   "4:5": 0.90,
   "1:1": 0.80,
+  "4:3": 0.79,
   "16:9": 0.78,
+  "21:9": 0.76,
 };
 
 function normalizeAspect(aspect) {

@@ -64,31 +64,51 @@
     brandAssets: [],
     bgmTracks: [],
     gameClips: [],
+    templates: [],
+    tplCategory: "Все",
+    tplSearch: "",
     botStatus: null,
     editingKitId: "",
+    benchResult: null,
+    benchRunning: false,
+    gameLibTab: "balls",
+    ballGen: {
+      mode: "rings",
+      palette: "neon_cyber",
+      duration: 25,
+      ring_count: 12,
+      ball_count: 1,
+      ball_size: 12,
+      speed: 1.05,
+      gravity: 1.0,
+      gap_deg: 52,
+      sound: true,
+      name: "",
+      busy: false,
+    },
   };
 
   async function loadProAssetsData() {
     try {
-      const [prof, assets, bgmRes, glRes, bots] = await Promise.all([
+      const [prof, assets, bgmRes, glRes, tplRes, bots] = await Promise.all([
         api("/api/profiles").catch(() => ({ profiles: [] })),
         api("/api/brand-assets").catch(() => ({ assets: [] })),
         api("/api/bgm").catch(() => ({ tracks: [] })),
         api("/api/game-clips").catch(() => ({ clips: [] })),
+        api("/api/templates").catch(() => ({ templates: [] })),
         api("/api/bots/status").catch(() => null),
       ]);
       ui.profiles = Array.isArray(prof?.profiles) ? prof.profiles : [];
       ui.brandAssets = Array.isArray(assets?.assets) ? assets.assets : [];
       ui.bgmTracks = Array.isArray(bgmRes?.tracks) ? bgmRes.tracks : [];
       ui.gameClips = Array.isArray(glRes?.clips) ? glRes.clips : [];
+      ui.templates = Array.isArray(tplRes?.templates) ? tplRes.templates : [];
       ui.botStatus = bots;
     } catch (_) {}
   }
 
-  function applyBrandKitToOpts(kit) {
-    if (!kit || !kit.config) return;
-    const c = kit.config;
-    state.opts.profileId = kit.id;
+  function applyConfigToOpts(c) {
+    if (!c || typeof c !== "object") return;
     if (c.aspect) state.opts.aspect = c.aspect;
     if (c.mode) state.opts.mode = c.mode;
     if (c.cut_mode) state.opts.cutMode = c.cut_mode;
@@ -110,6 +130,7 @@
     if (c.sub_offset != null) state.opts.subOffset = Number(c.sub_offset);
     if (c.sub_speed) state.opts.subSpeed = c.sub_speed;
     if (c.sub_anim) state.opts.subAnim = c.sub_anim;
+    if (c.sub_style) state.opts.subStyle = c.sub_style;
     if (c.accent) state.opts.accent = c.accent;
     if (c.uppercase != null) state.opts.uppercase = Boolean(c.uppercase);
     if (c.show_hook != null) state.opts.showHook = Boolean(c.show_hook);
@@ -126,7 +147,20 @@
     state.opts.bgm = c.bgm || null;
     state.opts.punchInZoom = Boolean(c.punch_in_zoom);
     state.opts.autoDualSplit = c.auto_dual_split !== false;
+    state.opts.autoStreamSplit = Boolean(c.auto_stream_split || (c.pip && c.pip.enabled && c.pip.layout === "split_top"));
+    state.opts.streamSplitRatio = Number(c.pip?.split_ratio || 0.38);
+    state.opts.streamContentFit = c.pip?.content_fit || "cover";
+    state.opts.streamCamCorner = c.pip?.cam_corner || "";
+    state.opts.pip = c.pip || null;
     state.opts.botDeliver = Boolean(c.bot_deliver);
+    if (c.speed != null) state.opts.speed = Number(c.speed) || 1.0;
+    if (c.loudnorm != null) state.opts.loudnorm = Boolean(c.loudnorm);
+  }
+
+  function applyBrandKitToOpts(kit) {
+    if (!kit || !kit.config) return;
+    state.opts.profileId = kit.id;
+    applyConfigToOpts(kit.config);
   }
 
   function currentOptsAsKitConfig() {
@@ -149,6 +183,7 @@
       sub_offset: Number(o.subOffset || 0),
       sub_speed: o.subSpeed || "calm",
       sub_anim: o.subAnim || "pop",
+      sub_style: o.subStyle || "classic",
       accent: o.accent || "yellow",
       uppercase: o.uppercase !== false,
       show_hook: o.showHook !== false,
@@ -165,7 +200,19 @@
       bgm: o.bgm || null,
       punch_in_zoom: Boolean(o.punchInZoom),
       auto_dual_split: o.autoDualSplit !== false,
+      auto_stream_split: Boolean(o.autoStreamSplit),
+      pip: o.autoStreamSplit
+        ? {
+            enabled: true,
+            layout: "split_top",
+            split_ratio: Number(o.streamSplitRatio || 0.38),
+            content_fit: o.streamContentFit || "cover",
+            ...(o.streamCamCorner ? { cam_corner: o.streamCamCorner } : {}),
+          }
+        : null,
       bot_deliver: Boolean(o.botDeliver),
+      speed: Number(o.speed || 1.0),
+      loudnorm: o.loudnorm !== false,
     };
   }
 
@@ -483,7 +530,19 @@
     if (o.cutMode === "stream" && ui.sourceTab !== "link") ui.sourceTab = "link";
     const presetObj = AI_PRESETS.find((p) => p.key === (o.aiPreset || "best")) || AI_PRESETS[0];
     const modeTitle = o.cutMode === "stream" ? "Нарезка стримов" : o.cutMode === "even" ? "Обычная нарезка (FFmpeg)" : "ИИ-нарезка";
-    const aspectLabels = { "9:16": "9:16 Вертикальный", "1:1": "1:1 Квадрат", "16:9": "16:9 Горизонтальный", "4:5": "4:5 Пост" };
+    const aspectLabels = {
+      "9:16": "9:16 Вертикальный",
+      "4:5": "4:5 Пост",
+      "1:1": "1:1 Квадрат",
+      "16:9": "16:9 Горизонтальный",
+      "3:4": "3:4 Портрет",
+      "2:3": "2:3 Классика",
+      "4:3": "4:3 Экран",
+      "21:9": "21:9 Кино",
+    };
+    const extraAspects = ["3:4", "2:3", "4:3", "21:9"];
+    const curSpeed = Number(o.speed || 1.0);
+    const moreOpen = extraAspects.includes(o.aspect) || Math.abs(curSpeed - 1.0) >= 0.01 || o.loudnorm === false || Boolean(o.cutPauses);
     const framingLabels = { auto: "По лицу (AI)", crop: "По центру", blur: "Размытый фон" };
     const langLabels = { auto: "Автоопределение", ru: "Русский", en: "English" };
 
@@ -491,7 +550,10 @@
       <section class="page-head">
         <div>
           <h1>Новый проект</h1>
-          <p>Настройте профиль канала, режим, пресет и стиль — справа сразу виден итог перед запуском.</p>
+          <p>Настройте шаблон, режим, пресет и стиль — справа сразу виден итог перед запуском.</p>
+        </div>
+        <div class="page-head-actions">
+          <button class="btn-ghost" id="newOpenTemplatesBtn" type="button">Выбрать шаблон (${ui.templates.length})</button>
         </div>
       </section>
 
@@ -600,7 +662,7 @@
               <div>
                 <div class="hint" style="margin-bottom:6px">Формат кадра</div>
                 <div class="chip-row">
-                  ${["9:16", "1:1", "16:9", "4:5"].map((a) => `<button class="mini-chip ${o.aspect === a ? "active" : ""}" data-opt-aspect="${a}" type="button">${a}</button>`).join("")}
+                  ${["9:16", "4:5", "1:1", "16:9"].map((a) => `<button class="mini-chip ${o.aspect === a ? "active" : ""}" data-opt-aspect="${a}" type="button">${a}</button>`).join("")}
                 </div>
               </div>
               <div>
@@ -619,10 +681,43 @@
                 <div class="hint" style="margin-bottom:6px">Субтитры и анимация</div>
                 <div class="chip-row">
                   <button class="mini-chip ${o.subtitles ? "active" : ""}" id="newToggleSubs" type="button">${o.subtitles ? "Субтитры: Вкл" : "Субтитры: Выкл"}</button>
-                  ${[["pop", "Pop"], ["fade", "Fade"], ["slide", "Slide"], ["bounce", "Bounce"], ["none", "Нет"]].map(([k, lbl]) => `<button class="mini-chip ${(o.subAnim || "pop") === k ? "active" : ""}" data-opt-anim="${k}" type="button">${lbl}</button>`).join("")}
+                  ${[["pop", "Pop"], ["wordpop", "Пословно"], ["bounce", "Bounce"], ["slide", "Slide"], ["fade", "Fade"], ["none", "Нет"]].map(([k, lbl]) => `<button class="mini-chip ${(o.subAnim || "pop") === k ? "active" : ""}" data-opt-anim="${k}" type="button">${lbl}</button>`).join("")}
                 </div>
+                ${o.subtitles ? `<div class="chip-row" style="margin-top:6px">
+                  ${[["classic", "Классика"], ["plate", "Плашка"], ["neon", "Неон"], ["shadow", "Тень"], ["minimal", "Минимал"]].map(([k, lbl]) => `<button class="mini-chip ${(o.subStyle || "classic") === k ? "active" : ""}" data-opt-substyle="${k}" type="button">${lbl}</button>`).join("")}
+                </div>` : ""}
               </div>
             </div>
+
+            <details class="studio-more" ${moreOpen ? "open" : ""}>
+              <summary>Дополнительно: редкие форматы, скорость и громкость</summary>
+              <div class="studio-more-body">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px">
+                  <div>
+                    <div class="hint" style="margin-bottom:6px">Дополнительные форматы кадра</div>
+                    <div class="chip-row">
+                      ${extraAspects.map((a) => `<button class="mini-chip ${o.aspect === a ? "active" : ""}" data-opt-aspect="${a}" type="button">${a}</button>`).join("")}
+                    </div>
+                  </div>
+                  <div>
+                    <div class="hint" style="margin-bottom:6px">Скорость воспроизведения</div>
+                    <div class="chip-row">
+                      ${[0.8, 0.9, 1.0, 1.1, 1.2, 1.35, 1.5].map((sp) => `<button class="mini-chip ${Math.abs(curSpeed - sp) < 0.01 ? "active" : ""}" data-opt-speed="${sp}" type="button">${sp === 1.0 ? "1×" : `${sp}×`}</button>`).join("")}
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px">
+                  <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer">
+                    <input type="checkbox" id="newLoudnorm" ${o.loudnorm !== false ? "checked" : ""} />
+                    <span>Нормализация громкости (−14 LUFS)</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer">
+                    <input type="checkbox" id="newCutPauses" ${o.cutPauses ? "checked" : ""} />
+                    <span>Вырезать длинные паузы тишины</span>
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
 
           <div class="studio-card">
@@ -635,15 +730,18 @@
                 </label>
                 ${o.gamePool?.enabled ? `
                   <div style="display:flex;flex-direction:column;gap:8px">
+                    <div class="chip-row">
+                      ${[["all", "Все"], ["balls", "1. Шарики"], ["video", "2. Видео"], ["custom", "3. Мои"]].map(([g, lbl]) => `<button class="mini-chip ${(o.gamePool.group || "all") === g ? "active" : ""}" data-pool-group="${g}" type="button">${lbl}</button>`).join("")}
+                    </div>
                     <select id="newGamePoolTag" style="height:34px;padding:0 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px">
-                      <option value="all" ${(o.gamePool.tag || "all") === "all" ? "selected" : ""}>Все фоны (приоритет своих)</option>
-                      ${Array.from(new Set(ui.gameClips.flatMap((c) => c.tags || []))).map((tag) => `<option value="${esc(tag)}" ${o.gamePool.tag === tag ? "selected" : ""}>Тег: ${esc(tag)}</option>`).join("")}
+                      <option value="all" ${(o.gamePool.tag || "all") === "all" ? "selected" : ""}>Все теги в группе</option>
+                      ${Array.from(new Set(ui.gameClips.filter((c) => !o.gamePool.group || o.gamePool.group === "all" || (c.group || "custom") === o.gamePool.group).flatMap((c) => c.tags || []))).map((tag) => `<option value="${esc(tag)}" ${o.gamePool.tag === tag ? "selected" : ""}>Тег: ${esc(tag)}</option>`).join("")}
                     </select>
                     <div class="chip-row">
                       ${["60/40", "50/50", "65/35", "70/30"].map((sp) => `<button class="mini-chip ${(o.gamePool.split || "60/40") === sp ? "active" : ""}" data-pool-split="${sp}" type="button">${sp}</button>`).join("")}
                     </div>
                   </div>
-                ` : `<div class="hint">Каждому клипу подбирается свой случайный фон и старт без повторов.</div>`}
+                ` : `<div class="hint">Каждому клипу подбирается свой случайный фон (Шарики, Видео или Мои) без повторов.</div>`}
               </div>
 
               <div>
@@ -664,6 +762,28 @@
               </div>
 
               <div style="display:flex;flex-direction:column;gap:9px;justify-content:center">
+                <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;cursor:pointer">
+                  <input type="checkbox" id="newStreamSplitOn" ${o.autoStreamSplit ? "checked" : ""} />
+                  <span>Стрим-раскладка: вебка сверху + контент снизу</span>
+                </label>
+                ${o.autoStreamSplit ? `
+                  <div style="display:flex;flex-direction:column;gap:7px;padding-left:22px">
+                    <div class="chip-row">
+                      ${[[0.34, "34/66"], [0.38, "38/62"], [0.42, "42/58"], [0.48, "48/52"]].map(([r, lbl]) => `<button class="mini-chip ${Math.abs(Number(o.streamSplitRatio || 0.38) - r) < 0.02 ? "active" : ""}" data-stream-ratio="${r}" type="button">${lbl}</button>`).join("")}
+                    </div>
+                    <div class="chip-row">
+                      <button class="mini-chip ${(o.streamContentFit || "cover") === "cover" ? "active" : ""}" data-stream-fit="cover" type="button">Заполнить низ</button>
+                      <button class="mini-chip ${o.streamContentFit === "blur" ? "active" : ""}" data-stream-fit="blur" type="button">Весь экран + размытие</button>
+                    </div>
+                    <select id="newStreamCorner" style="height:32px;padding:0 8px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12px">
+                      <option value="" ${!o.streamCamCorner ? "selected" : ""}>Угол вебки: Автопоиск рамки</option>
+                      <option value="top-left" ${o.streamCamCorner === "top-left" ? "selected" : ""}>Верх-лево</option>
+                      <option value="top-right" ${o.streamCamCorner === "top-right" ? "selected" : ""}>Верх-право</option>
+                      <option value="bottom-left" ${o.streamCamCorner === "bottom-left" ? "selected" : ""}>Низ-лево</option>
+                      <option value="bottom-right" ${o.streamCamCorner === "bottom-right" ? "selected" : ""}>Низ-право</option>
+                    </select>
+                  </div>
+                ` : ""}
                 <label style="display:inline-flex;align-items:center;gap:7px;font-size:12.5px;cursor:pointer">
                   <input type="checkbox" id="newPunchZoom" ${o.punchInZoom ? "checked" : ""} />
                   <span>Hook Punch-In Zoom (первые 3 сек)</span>
@@ -697,7 +817,10 @@
             <div class="summary-row"><span>Язык</span><b>${esc(langLabels[o.language || "auto"] || "Авто")}</b></div>
             <div class="summary-row"><span>Субтитры</span><b>${o.subtitles && o.cutMode !== "even" ? `Вкл · ${(o.subAnim || "pop").toUpperCase()}` : "Выкл"}</b></div>
             ${o.profileId ? `<div class="summary-row"><span>Brand Kit</span><b>${esc((ui.profiles.find((k) => k.id === o.profileId) || {}).name || "Выбран")}</b></div>` : ""}
-            ${o.gamePool?.enabled ? `<div class="summary-row"><span>Пул фонов</span><b>${esc(o.gamePool.split || "60/40")} · ${esc(o.gamePool.tag || "all")}</b></div>` : ""}
+            ${Math.abs(curSpeed - 1.0) >= 0.01 ? `<div class="summary-row"><span>Скорость</span><b>${curSpeed}×</b></div>` : ""}
+            ${o.loudnorm === false ? `<div class="summary-row"><span>Громкость</span><b>Оригинал</b></div>` : ""}
+            ${o.autoStreamSplit ? `<div class="summary-row"><span>Стрим-сплит</span><b>Вебка сверху (${Math.round(Number(o.streamSplitRatio || 0.38) * 100)}%)</b></div>` : ""}
+            ${o.gamePool?.enabled ? `<div class="summary-row"><span>Пул фонов</span><b>${esc(o.gamePool.split || "60/40")} · ${esc(({ all: "Все", balls: "Шарики", video: "Видео", custom: "Мои" })[o.gamePool.group || "all"] || "Все")}</b></div>` : ""}
             ${o.bgm?.enabled ? `<div class="summary-row"><span>Музыка</span><b>${o.bgm.ducking !== false ? "BGM + Ducking" : "BGM"}</b></div>` : ""}
             ${o.botDeliver ? `<div class="summary-row"><span>Одобрение</span><b>Telegram / Discord</b></div>` : ""}
           </div>
@@ -724,6 +847,8 @@
           state.opts.bgm = null;
           state.opts.punchInZoom = false;
           state.opts.botDeliver = false;
+          state.opts.speed = 1.0;
+          state.opts.loudnorm = true;
           renderNavView(true);
           return;
         }
@@ -735,14 +860,24 @@
         }
       });
     });
+    $("#newOpenTemplatesBtn")?.addEventListener("click", () => navigate("templates"));
     $("#newManageKitsBtn")?.addEventListener("click", () => navigate("settings"));
     $("#newGamePoolOn")?.addEventListener("change", (e) => {
       if (e.target.checked) {
-        state.opts.gamePool = { enabled: true, tag: state.opts.gamePool?.tag || "all", split: state.opts.gamePool?.split || "60/40", clip_ids: [] };
+        state.opts.gamePool = { enabled: true, group: state.opts.gamePool?.group || "all", tag: state.opts.gamePool?.tag || "all", split: state.opts.gamePool?.split || "60/40", clip_ids: [] };
       } else {
         state.opts.gamePool = null;
       }
       renderNavView(true);
+    });
+    $$("[data-pool-group]").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (state.opts.gamePool) {
+          state.opts.gamePool.group = b.dataset.poolGroup || "all";
+          state.opts.gamePool.tag = "all";
+        }
+        renderNavView(true);
+      });
     });
     $("#newGamePoolTag")?.addEventListener("change", (e) => {
       if (state.opts.gamePool) state.opts.gamePool.tag = e.target.value;
@@ -769,6 +904,26 @@
     $("#newBgmDuck")?.addEventListener("change", (e) => {
       if (state.opts.bgm) state.opts.bgm.ducking = e.target.checked;
       renderNavView(true);
+    });
+    $("#newStreamSplitOn")?.addEventListener("change", (e) => {
+      state.opts.autoStreamSplit = e.target.checked;
+      if (state.opts.autoStreamSplit && !state.opts.streamSplitRatio) state.opts.streamSplitRatio = 0.38;
+      renderNavView(true);
+    });
+    $$("[data-stream-ratio]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.opts.streamSplitRatio = Number(b.dataset.streamRatio) || 0.38;
+        renderNavView(true);
+      });
+    });
+    $$("[data-stream-fit]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.opts.streamContentFit = b.dataset.streamFit || "cover";
+        renderNavView(true);
+      });
+    });
+    $("#newStreamCorner")?.addEventListener("change", (e) => {
+      state.opts.streamCamCorner = e.target.value;
     });
     $("#newPunchZoom")?.addEventListener("change", (e) => { state.opts.punchInZoom = e.target.checked; });
     $("#newDualSplit")?.addEventListener("change", (e) => { state.opts.autoDualSplit = e.target.checked; });
@@ -809,6 +964,14 @@
     $$("[data-opt-anim]").forEach((b) => {
       b.addEventListener("click", () => { state.opts.subAnim = b.dataset.optAnim; renderNavView(true); });
     });
+    $$("[data-opt-substyle]").forEach((b) => {
+      b.addEventListener("click", () => { state.opts.subStyle = b.dataset.optSubstyle; renderNavView(true); });
+    });
+    $$("[data-opt-speed]").forEach((b) => {
+      b.addEventListener("click", () => { state.opts.speed = Number(b.dataset.optSpeed) || 1.0; renderNavView(true); });
+    });
+    $("#newLoudnorm")?.addEventListener("change", (e) => { state.opts.loudnorm = e.target.checked; renderNavView(true); });
+    $("#newCutPauses")?.addEventListener("change", (e) => { state.opts.cutPauses = e.target.checked; });
     $("#newToggleSubs")?.addEventListener("click", () => {
       state.opts.subtitles = !state.opts.subtitles;
       renderNavView(true);
@@ -1279,6 +1442,24 @@
               </div>
               <input id="setCpuRange" type="range" min="25" max="100" step="5" value="${conf.cpu_limit ?? 100}" style="width:100%" />
             </div>
+            <details class="studio-more" ${ui.benchResult || ui.benchRunning ? "open" : ""}>
+              <summary>Дополнительно: проверка скорости энкодеров (CPU vs GPU)</summary>
+              <div class="studio-more-body">
+                <div class="hint">Кодирует 5 секунд 1080×1920 на CPU и доступном GPU для реального замера ускорения на этом компьютере.</div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                  <button class="btn-ghost" id="setBenchBtn" type="button" ${ui.benchRunning ? "disabled" : ""}>${ui.benchRunning ? "Выполняю тест…" : "Прогнать тест (5 с)"}</button>
+                </div>
+                ${ui.benchResult ? `
+                  <div class="bench-result-bar">
+                    <span>CPU (${esc(ui.benchResult.cpu_encoder)}): <b>${(ui.benchResult.cpu_ms / 1000).toFixed(2)} с</b></span>
+                    ${ui.benchResult.gpu_encoder && ui.benchResult.gpu_ms
+                      ? `<span>GPU (${esc(ui.benchResult.gpu_encoder)}): <b>${(ui.benchResult.gpu_ms / 1000).toFixed(2)} с</b></span>
+                         <span>Ускорение: <b>${ui.benchResult.ratio}×</b></span>`
+                      : `<span>GPU: <b>недоступен (используется CPU)</b></span>`}
+                  </div>
+                ` : ""}
+              </div>
+            </details>
           </div>
         </div>
 
@@ -1394,13 +1575,101 @@
                 ${ui.bgmTracks.map((t) => `
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid var(--border);font-size:12px">
                     <span><b>[BGM]</b> ${esc(t.name)} · ${t.duration} с</span>
-                    <button class="mini-chip" data-del-bgm="${esc(t.id)}" type="button" style="color:#fca5a5">Удалить</button>
+                    ${t.builtin
+                      ? `<span class="status-pill" style="height:22px;font-size:11px">Встроенный</span>`
+                      : `<button class="mini-chip" data-del-bgm="${esc(t.id)}" type="button" style="color:#fca5a5">Удалить</button>`}
                   </div>
                 `).join("")}
                 ${!ui.brandAssets.length && !ui.bgmTracks.length ? `<div class="hint" style="padding-top:6px">Ассеты и треки BGM ещё не загружены.</div>` : ""}
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="studio-card settings-span-2">
+          <div class="card-title-row">
+            <h2>Слой игры (Split-Screen) — Шарики, Видео и Мои</h2>
+            <span class="status-pill">${ui.gameClips.length} ${plural(ui.gameClips.length, "ролик", "ролика", "роликов")}</span>
+          </div>
+          ${(() => {
+            const grp = ui.gameLibTab || "balls";
+            const byGrp = (g) => ui.gameClips.filter((c) => (c.group || (c.builtin ? "video" : "custom")) === g);
+            const balls = byGrp("balls");
+            const videos = byGrp("video");
+            const customs = byGrp("custom");
+            const activeList = grp === "balls" ? balls : grp === "video" ? videos : customs;
+            const bg = ui.ballGen;
+            return `
+              <div class="game-group-tabs" style="max-width:440px;margin-bottom:14px" role="tablist" aria-label="Группы Слоя игры">
+                <button class="game-group-tab ${grp === "balls" ? "active" : ""}" data-set-ggrp="balls" type="button" role="tab" aria-selected="${grp === "balls"}"><span>1. Шарики</span><span class="tab-cnt">${balls.length}</span></button>
+                <button class="game-group-tab ${grp === "video" ? "active" : ""}" data-set-ggrp="video" type="button" role="tab" aria-selected="${grp === "video"}"><span>2. Видео</span><span class="tab-cnt">${videos.length}</span></button>
+                <button class="game-group-tab ${grp === "custom" ? "active" : ""}" data-set-ggrp="custom" type="button" role="tab" aria-selected="${grp === "custom"}"><span>3. Мои</span><span class="tab-cnt">${customs.length}</span></button>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px;padding-top:12px;border-top:1px solid var(--border)">
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                    <b style="font-size:13px">${grp === "balls" ? "Сгенерированные шарики" : grp === "video" ? "Готовые фоновые видео" : "Мои загруженные игры"}</b>
+                    ${grp === "custom" ? `<button class="mini-chip active" id="setCustomGameUpBtn" type="button">+ Добавить видео</button><input id="setCustomGameFile" type="file" accept=".mp4,.mov,.mkv,.webm,.m4v,video/*" class="hidden" />` : ""}
+                  </div>
+                  <div style="display:flex;flex-direction:column;max-height:260px;overflow:auto">
+                    ${activeList.length ? activeList.map((c) => `
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--border);font-size:12.5px">
+                        <div style="min-width:0">
+                          <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.name)}</div>
+                          <div class="hint" style="font-size:11.5px">${c.duration} с${c.size ? ` · ${fmtBytes(c.size)}` : ""}${(c.tags || []).length ? ` · ${esc(c.tags.join(", "))}` : ""}</div>
+                        </div>
+                        <div style="display:flex;gap:6px;flex-shrink:0">
+                          <a class="mini-chip" href="${esc(c.url)}" target="_blank" rel="noopener">Открыть</a>
+                          ${!c.builtin && grp !== "video" ? `<button class="mini-chip" data-set-del-game="${esc(c.id)}" type="button" style="color:#fca5a5">Удалить</button>` : ""}
+                        </div>
+                      </div>
+                    `).join("") : `<div class="hint" style="padding:12px 0">${grp === "balls" ? "Сгенерируйте первый ролик с шариками в панели справа." : grp === "custom" ? "Выберите видеофайл вашей игры (MP4, MOV, MKV, WebM) — он появится здесь и в Редакторе." : "Нет доступных видео."}</div>`}
+                  </div>
+                </div>
+
+                ${grp === "balls" ? `
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <b style="font-size:13px">Генератор «Шарики»</b>
+                  <div>
+                    <div class="hint" style="margin-bottom:5px">Режим физики</div>
+                    <div class="chip-row">
+                      ${[["rings", "Кольца"], ["spiral", "Спираль"], ["grow", "Растущий"]].map(([m, lbl]) => `<button class="mini-chip ${bg.mode === m ? "active" : ""}" data-set-bmode="${m}" type="button">${lbl}</button>`).join("")}
+                    </div>
+                  </div>
+                  <div>
+                    <div class="hint" style="margin-bottom:5px">Палитра</div>
+                    <div class="chip-row">
+                      ${[["neon_cyber", "Кибер"], ["emerald_ice", "Изумруд"], ["solar_gold", "Золото"], ["mono_white", "Белый"], ["rainbow", "Радуга"]].map(([p, lbl]) => `<button class="mini-chip ${bg.palette === p ? "active" : ""}" data-set-bpal="${p}" type="button">${lbl}</button>`).join("")}
+                    </div>
+                  </div>
+                  <div class="balls-gen-grid">
+                    <label><span>Длительность: <b id="setBallDurVal">${bg.duration} с</b></span><input id="setBallDur" type="range" min="10" max="60" step="5" value="${bg.duration}" style="width:100%" /></label>
+                    <label><span>Кольца / витки: <b id="setBallRingsVal">${bg.ring_count}</b></span><input id="setBallRings" type="range" min="5" max="18" step="1" value="${bg.ring_count}" style="width:100%" /></label>
+                    <label><span>Шарики: <b id="setBallCntVal">${bg.ball_count}</b></span><input id="setBallCnt" type="range" min="1" max="5" step="1" value="${bg.ball_count}" style="width:100%" /></label>
+                    <label><span>Скорость: <b id="setBallSpdVal">${bg.speed.toFixed(2)}×</b></span><input id="setBallSpd" type="range" min="0.6" max="1.8" step="0.05" value="${bg.speed}" style="width:100%" /></label>
+                  </div>
+                  <details class="studio-more" style="margin-top:0;padding-top:8px">
+                    <summary>Дополнительно: размер шара, гравитация, проём и название</summary>
+                    <div class="studio-more-body" style="padding-top:8px">
+                      <div class="balls-gen-grid">
+                        <label><span>Размер шара: <b id="setBallSizeVal">${bg.ball_size} px</b></span><input id="setBallSize" type="range" min="8" max="22" step="1" value="${bg.ball_size}" style="width:100%" /></label>
+                        <label><span>Гравитация: <b id="setBallGravVal">${bg.gravity.toFixed(1)}×</b></span><input id="setBallGrav" type="range" min="0.4" max="1.8" step="0.1" value="${bg.gravity}" style="width:100%" /></label>
+                        <label><span>Проём колец: <b id="setBallGapVal">${bg.gap_deg}°</b></span><input id="setBallGap" type="range" min="30" max="80" step="2" value="${bg.gap_deg}" style="width:100%" /></label>
+                        <label><span>Название</span><input id="setBallName" type="text" value="${esc(bg.name)}" placeholder="Авто по режиму" style="height:30px;padding:0 8px;border-radius:6px;background:var(--surface-2);border:1px solid var(--border);font-size:12px" /></label>
+                      </div>
+                    </div>
+                  </details>
+                  <div class="balls-gen-actions">
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="setBallSound" ${bg.sound ? "checked" : ""} /> Музыка отскоков</label>
+                    <button class="btn-primary" id="setGenBallsBtn" type="button" ${bg.busy ? "disabled" : ""} style="height:34px;padding:0 14px;font-size:12.5px">${bg.busy ? "Генерирую…" : "Сгенерировать шарики"}</button>
+                  </div>
+                </div>` : `
+                <div style="display:flex;flex-direction:column;gap:8px;justify-content:center">
+                  <div class="hint">${grp === "video" ? "Готовые видео оптимизированы под нижнюю половину Split-Screen (960×720, 30 fps) и доступны сразу в Мега-редакторе и в Пуле фонов." : "Добавьте любую игру или залипательное видео с диска (MP4, MOV, MKV, WebM). Оно сразу появится в группе «3. Мои» в Редакторе и в Пуле фонов."}</div>
+                </div>`}
+              </div>
+            `;
+          })()}
         </div>
 
         <div class="studio-card settings-span-2">
@@ -1555,6 +1824,20 @@
         state.settingsData = await api("/api/settings", { method: "POST", body: JSON.stringify({ cpu_limit: val }) });
         toast(`Лимит CPU: ${val}%`);
       } catch (err) { toast(err.message, "err"); }
+    });
+    $("#setBenchBtn")?.addEventListener("click", async () => {
+      if (ui.benchRunning) return;
+      ui.benchRunning = true;
+      renderNavView(true);
+      try {
+        ui.benchResult = await api("/api/system/benchmark", { method: "POST" });
+        toast(ui.benchResult?.ratio ? `Тест завершён: ускорение GPU ${ui.benchResult.ratio}×` : "Тест энкодеров завершён");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        ui.benchRunning = false;
+        renderNavView(true);
+      }
     });
 
     $("#setAdvancedBtn")?.addEventListener("click", () => { if (typeof openSettings === "function") openSettings(); });
@@ -1740,6 +2023,116 @@
       });
     });
 
+    // Game Layer 3-group library & Balls Generator bindings in Settings
+    $$("[data-set-ggrp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.gameLibTab = btn.dataset.setGgrp || "balls";
+        renderNavView(true);
+      });
+    });
+    $("#setCustomGameUpBtn")?.addEventListener("click", () => $("#setCustomGameFile")?.click());
+    $("#setCustomGameFile")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      toast("Загружаю своё видео игры…");
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        fd.append("group", "custom");
+        const added = await api("/api/game-clips", { method: "POST", body: fd });
+        toast(`Добавлено в «Мои»: ${added.name}`);
+        await loadProAssetsData();
+        ui.gameLibTab = "custom";
+        renderNavView(true);
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $$("[data-set-del-game]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Удалить этот ролик Слоя игры?")) return;
+        try {
+          await api(`/api/game-clips/${encodeURIComponent(btn.dataset.setDelGame)}`, { method: "DELETE" });
+          toast("Ролик удалён");
+          await loadProAssetsData();
+          renderNavView(true);
+        } catch (err) { toast(err.message, "err"); }
+      });
+    });
+    $$("[data-set-bmode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.ballGen.mode = btn.dataset.setBmode || "rings";
+        renderNavView(true);
+      });
+    });
+    $$("[data-set-bpal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.ballGen.palette = btn.dataset.setBpal || "neon_cyber";
+        renderNavView(true);
+      });
+    });
+    $("#setBallDur")?.addEventListener("input", (e) => {
+      ui.ballGen.duration = Number(e.target.value);
+      if ($("#setBallDurVal")) $("#setBallDurVal").textContent = `${ui.ballGen.duration} с`;
+    });
+    $("#setBallRings")?.addEventListener("input", (e) => {
+      ui.ballGen.ring_count = Number(e.target.value);
+      if ($("#setBallRingsVal")) $("#setBallRingsVal").textContent = String(ui.ballGen.ring_count);
+    });
+    $("#setBallCnt")?.addEventListener("input", (e) => {
+      ui.ballGen.ball_count = Number(e.target.value);
+      if ($("#setBallCntVal")) $("#setBallCntVal").textContent = String(ui.ballGen.ball_count);
+    });
+    $("#setBallSpd")?.addEventListener("input", (e) => {
+      ui.ballGen.speed = Number(e.target.value);
+      if ($("#setBallSpdVal")) $("#setBallSpdVal").textContent = `${ui.ballGen.speed.toFixed(2)}×`;
+    });
+    $("#setBallSize")?.addEventListener("input", (e) => {
+      ui.ballGen.ball_size = Number(e.target.value);
+      if ($("#setBallSizeVal")) $("#setBallSizeVal").textContent = `${ui.ballGen.ball_size} px`;
+    });
+    $("#setBallGrav")?.addEventListener("input", (e) => {
+      ui.ballGen.gravity = Number(e.target.value);
+      if ($("#setBallGravVal")) $("#setBallGravVal").textContent = `${ui.ballGen.gravity.toFixed(1)}×`;
+    });
+    $("#setBallGap")?.addEventListener("input", (e) => {
+      ui.ballGen.gap_deg = Number(e.target.value);
+      if ($("#setBallGapVal")) $("#setBallGapVal").textContent = `${ui.ballGen.gap_deg}°`;
+    });
+    $("#setBallName")?.addEventListener("input", (e) => { ui.ballGen.name = e.target.value; });
+    $("#setBallSound")?.addEventListener("change", (e) => { ui.ballGen.sound = e.target.checked; });
+    $("#setGenBallsBtn")?.addEventListener("click", async () => {
+      if (ui.ballGen.busy) return;
+      ui.ballGen.busy = true;
+      renderNavView(true);
+      toast("Генерирую видео «Шарики»…");
+      try {
+        const created = await api("/api/game-clips/generate-balls", {
+          method: "POST",
+          body: JSON.stringify({
+            name: ui.ballGen.name.trim() || null,
+            mode: ui.ballGen.mode,
+            palette: ui.ballGen.palette,
+            duration: ui.ballGen.duration,
+            ring_count: ui.ballGen.ring_count,
+            ball_count: ui.ballGen.ball_count,
+            ball_size: ui.ballGen.ball_size,
+            speed: ui.ballGen.speed,
+            gravity: ui.ballGen.gravity,
+            gap_deg: ui.ballGen.gap_deg,
+            sound: ui.ballGen.sound,
+          }),
+        });
+        await loadProAssetsData();
+        ui.gameLibTab = "balls";
+        toast(`Сгенерировано: «${created.name}» (${created.duration} с)`);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        ui.ballGen.busy = false;
+        renderNavView(true);
+      }
+    });
+
     // Telegram & Discord Bot settings bindings
     $("#botSaveBtn")?.addEventListener("click", async () => {
       const body = {
@@ -1855,6 +2248,290 @@
     ui.activePoll = setTimeout(tick, 2500);
   }
 
+  /* ---------------- 2b. Templates Library (Готовые, Свои, Обмен KRLZ1 / JSON) ---------------- */
+
+  function tplSpecTags(cfg) {
+    const c = cfg || {};
+    const tags = [c.aspect || "9:16"];
+    if (c.auto_stream_split || (c.pip && c.pip.enabled && c.pip.layout === "split_top")) {
+      const pct = Math.round(Number(c.pip?.split_ratio || 0.38) * 100);
+      tags.push(`Вебка сверху ${pct}%`);
+    } else if (c.game_pool?.enabled) {
+      const gLbl = ({ balls: "Шарики", video: "Видео", custom: "Мои", all: "Пул игр" })[c.game_pool.group || "all"] || "Split-Screen";
+      tags.push(`Split · ${gLbl}`);
+    } else if (c.auto_dual_split && c.mode === "auto") {
+      tags.push("Авто-кадр");
+    }
+    if (c.subtitles !== false) {
+      tags.push(`Субт: ${(c.sub_anim || "pop").toUpperCase()}`);
+    }
+    if (c.speed && Math.abs(Number(c.speed) - 1.0) >= 0.01) {
+      tags.push(`${Number(c.speed)}×`);
+    }
+    if (c.cut_pauses) tags.push("Без пауз");
+    return tags;
+  }
+
+  function templatesPageHTML() {
+    const cats = ["Все", "Стримы", "Shorts", "Split-Screen", "Подкасты", "YouTube", "Соцсети", "Свои"];
+    const activeCat = ui.tplCategory || "Все";
+    const q = (ui.tplSearch || "").trim().toLowerCase();
+    const filtered = (ui.templates || []).filter((t) => {
+      if (activeCat !== "Все" && t.category !== activeCat) return false;
+      if (q) {
+        const hay = `${t.name} ${t.description} ${t.author} ${(t.tags || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return `
+      <section class="page-head">
+        <div>
+          <h1>Шаблоны</h1>
+          <p>Готовые пресеты и шаблоны сообщества. Применяйте в 1 клик, создавайте свои и делитесь кодом <code>KRLZ1</code> или JSON-файлом.</p>
+        </div>
+        <div class="page-head-actions">
+          <button class="btn-ghost" id="tplImportBtn" type="button">Импорт (код / JSON)</button>
+          <button class="btn-primary" id="tplCreateBtn" type="button">+ Создать свой шаблон</button>
+        </div>
+      </section>
+
+      <div class="studio-card" style="margin-bottom:16px;padding:12px 16px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div class="chip-row">
+            ${cats.map((c) => `<button class="mini-chip ${activeCat === c ? "active" : ""}" data-tpl-cat="${esc(c)}" type="button">${esc(c)}</button>`).join("")}
+          </div>
+          <input id="tplSearchInput" type="search" value="${esc(ui.tplSearch || "")}" placeholder="Поиск шаблона…" style="width:220px;height:32px;padding:0 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px" />
+        </div>
+      </div>
+
+      ${filtered.length ? `
+      <div class="tpl-grid">
+        ${filtered.map((t) => `
+          <article class="studio-card tpl-card">
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px">
+                <div>
+                  <h3 style="margin:0 0 3px;font-size:15px">${esc(t.name)}</h3>
+                  <div class="hint" style="font-size:11.5px">${esc(t.category)} · Автор: ${esc(t.author || "KrlzCut")}</div>
+                </div>
+                <span class="status-pill">${t.builtin ? "Готовый" : "Мой"}</span>
+              </div>
+              ${t.description ? `<p style="margin:0;font-size:12.5px;color:var(--text-2);line-height:1.45">${esc(t.description)}</p>` : ""}
+              <div class="tpl-meta-row">
+                ${tplSpecTags(t.config).map((tag) => `<span class="tpl-spec-tag">${esc(tag)}</span>`).join("")}
+              </div>
+            </div>
+            <div class="tpl-card-foot">
+              <div style="display:flex;gap:6px">
+                <button class="mini-chip" data-tpl-share="${esc(t.id)}" type="button">Поделиться</button>
+                ${!t.builtin ? `<button class="mini-chip" data-tpl-del="${esc(t.id)}" type="button" style="color:#fca5a5">Удалить</button>` : ""}
+              </div>
+              <button class="btn-primary" data-tpl-apply="${esc(t.id)}" type="button" style="height:32px;padding:0 14px;font-size:12.5px">Применить</button>
+            </div>
+          </article>
+        `).join("")}
+      </div>` : `
+      <div class="studio-card" style="text-align:center;padding:34px 20px">
+        <div class="hint" style="margin-bottom:12px">В этой категории шаблонов пока нет.</div>
+        <button class="btn-primary" id="tplEmptyCreateBtn" type="button">+ Создать свой шаблон</button>
+      </div>`}
+    `;
+  }
+
+  function openShareTemplateModal(tpl, shareData) {
+    const modal = $("#modal");
+    modal.classList.remove("hidden");
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-panel" style="max-width:560px">
+        <div class="modal-head">
+          <h3>Поделиться шаблоном «${esc(tpl.name)}»</h3>
+          <button class="modal-close" id="tplShareClose" type="button">×</button>
+        </div>
+        <div class="hint" style="margin:8px 0 10px">Отправьте этот код в Telegram, Discord или описание видео — любой пользователь сможет вставить его через «Импорт».</div>
+        <textarea class="tpl-code-box" id="tplShareCodeBox" readonly>${esc(shareData.code || "")}</textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn-ghost" id="tplDownloadJsonBtn" type="button">Скачать .json файл</button>
+          <div style="display:flex;gap:8px">
+            <button class="btn-ghost" id="tplShareOkBtn" type="button">Закрыть</button>
+            <button class="btn-primary" id="tplCopyCodeBtn" type="button">Скопировать код</button>
+          </div>
+        </div>
+      </div>
+    `;
+    $("#tplShareClose")?.addEventListener("click", closeModal);
+    $("#tplShareOkBtn")?.addEventListener("click", closeModal);
+    $("#tplCopyCodeBtn")?.addEventListener("click", () => {
+      const code = $("#tplShareCodeBox")?.value || "";
+      navigator.clipboard?.writeText(code).then(() => toast("Код KRLZ1 скопирован"));
+    });
+    $("#tplDownloadJsonBtn")?.addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(shareData.payload || tpl, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(tpl.name || "template").replace(/[^\w\-А-Яа-яЁё]+/g, "_")}.krlztemplate.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      toast("JSON-файл шаблона скачан");
+    });
+  }
+
+  function openCreateTemplateModal() {
+    const modal = $("#modal");
+    modal.classList.remove("hidden");
+    const cats = ["Свои", "Стримы", "Shorts", "Split-Screen", "Подкасты", "YouTube", "Соцсети"];
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-panel" style="max-width:520px">
+        <div class="modal-head">
+          <h3>Создать свой шаблон</h3>
+          <button class="modal-close" id="tplNewClose" type="button">×</button>
+        </div>
+        <div class="hint" style="margin:6px 0 12px">Сохранит текущие настройки из раздела «Новый проект» (формат, субтитры, стрим-раскладку, пул игр, скорость) в общий шаблон.</div>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <input id="tplNewName" type="text" placeholder="Название шаблона (напр. Мои стрим-реакции)" style="height:36px;padding:0 11px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:13px" />
+          <textarea id="tplNewDesc" rows="2" placeholder="Короткое описание для себя или друзей…" style="padding:8px 11px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px;resize:vertical"></textarea>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <select id="tplNewCat" style="height:34px;padding:0 9px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px">
+              ${cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}
+            </select>
+            <input id="tplNewAuthor" type="text" placeholder="Автор / ник" value="" style="height:34px;padding:0 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px" />
+          </div>
+          <input id="tplNewTags" type="text" placeholder="Теги через запятую (стрим, twitch, 9:16)" style="height:34px;padding:0 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px" />
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+          <button class="btn-ghost" id="tplNewCancel" type="button">Отмена</button>
+          <button class="btn-primary" id="tplNewSave" type="button">Создать и получить код</button>
+        </div>
+      </div>
+    `;
+    $("#tplNewClose")?.addEventListener("click", closeModal);
+    $("#tplNewCancel")?.addEventListener("click", closeModal);
+    $("#tplNewSave")?.addEventListener("click", async () => {
+      const name = ($("#tplNewName")?.value || "").trim();
+      if (!name) { toast("Укажите название шаблона", "err"); return; }
+      try {
+        const created = await api("/api/templates", {
+          method: "POST",
+          body: JSON.stringify({
+            name,
+            description: ($("#tplNewDesc")?.value || "").trim(),
+            category: $("#tplNewCat")?.value || "Свои",
+            author: ($("#tplNewAuthor")?.value || "").trim() || "Пользователь",
+            tags: ($("#tplNewTags")?.value || "").trim(),
+            config: currentOptsAsKitConfig(),
+          }),
+        });
+        await loadProAssetsData();
+        renderNavView(true);
+        openShareTemplateModal(created, { code: created.share_code || "", payload: created });
+        toast(`Шаблон «${created.name}» создан`);
+      } catch (err) { toast(err.message, "err"); }
+    });
+  }
+
+  function openImportTemplateModal() {
+    const modal = $("#modal");
+    modal.classList.remove("hidden");
+    modal.innerHTML = `
+      <div class="modal-backdrop" data-close></div>
+      <div class="modal-panel" style="max-width:540px">
+        <div class="modal-head">
+          <h3>Импорт шаблона</h3>
+          <button class="modal-close" id="tplImpClose" type="button">×</button>
+        </div>
+        <div class="hint" style="margin:6px 0 10px">Вставьте код <code>KRLZ1:...</code> или выберите <code>.json</code>-файл шаблона от другого пользователя.</div>
+        <textarea class="tpl-code-box" id="tplImpInput" placeholder="KRLZ1:eJ... или JSON шаблона"></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn-ghost" id="tplImpFileBtn" type="button">Загрузить .json файл</button>
+          <input id="tplImpFile" type="file" accept=".json,application/json" class="hidden" />
+          <div style="display:flex;gap:8px">
+            <button class="btn-ghost" id="tplImpCancel" type="button">Отмена</button>
+            <button class="btn-primary" id="tplImpApplyBtn" type="button">Импортировать</button>
+          </div>
+        </div>
+      </div>
+    `;
+    $("#tplImpClose")?.addEventListener("click", closeModal);
+    $("#tplImpCancel")?.addEventListener("click", closeModal);
+    $("#tplImpFileBtn")?.addEventListener("click", () => $("#tplImpFile")?.click());
+    $("#tplImpFile")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      const txt = await f.text();
+      if ($("#tplImpInput")) $("#tplImpInput").value = txt;
+    });
+    $("#tplImpApplyBtn")?.addEventListener("click", async () => {
+      const raw = ($("#tplImpInput")?.value || "").trim();
+      if (!raw) { toast("Вставьте код KRLZ1 или JSON шаблона", "err"); return; }
+      try {
+        const imported = await api("/api/templates/import", {
+          method: "POST",
+          body: JSON.stringify({ code: raw }),
+        });
+        await loadProAssetsData();
+        closeModal();
+        ui.tplCategory = "Все";
+        renderNavView(true);
+        toast(`Импортирован шаблон «${imported.name}»`);
+      } catch (err) { toast(err.message, "err"); }
+    });
+  }
+
+  function bindTemplatesPage() {
+    $$("[data-tpl-cat]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.tplCategory = btn.dataset.tplCat || "Все";
+        renderNavView(true);
+      });
+    });
+    $("#tplSearchInput")?.addEventListener("input", (e) => {
+      ui.tplSearch = e.target.value;
+      renderNavView(true);
+      const inp = $("#tplSearchInput");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    });
+    $("#tplCreateBtn")?.addEventListener("click", openCreateTemplateModal);
+    $("#tplEmptyCreateBtn")?.addEventListener("click", openCreateTemplateModal);
+    $("#tplImportBtn")?.addEventListener("click", openImportTemplateModal);
+    $$("[data-tpl-apply]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tpl = (ui.templates || []).find((x) => x.id === btn.dataset.tplApply);
+        if (!tpl) return;
+        state.opts.profileId = "";
+        applyConfigToOpts(tpl.config);
+        toast(`Применён шаблон «${tpl.name}»`);
+        navigate("new");
+      });
+    });
+    $$("[data-tpl-share]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tpl = (ui.templates || []).find((x) => x.id === btn.dataset.tplShare);
+        if (!tpl) return;
+        try {
+          const shareData = await api(`/api/templates/${encodeURIComponent(tpl.id)}/share`);
+          openShareTemplateModal(tpl, shareData);
+        } catch (err) { toast(err.message, "err"); }
+      });
+    });
+    $$("[data-tpl-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tpl = (ui.templates || []).find((x) => x.id === btn.dataset.tplDel);
+        if (!tpl || tpl.builtin) return;
+        if (!confirm(`Удалить шаблон «${tpl.name}»?`)) return;
+        try {
+          await api(`/api/templates/${encodeURIComponent(tpl.id)}`, { method: "DELETE" });
+          await loadProAssetsData();
+          renderNavView(true);
+          toast("Шаблон удалён");
+        } catch (err) { toast(err.message, "err"); }
+      });
+    });
+  }
+
   /* ---------------- Navigation & Boot ---------------- */
 
   async function navigate(navKey) {
@@ -1868,7 +2545,7 @@
     renderSidebar();
     if (state.nav === "settings") {
       await loadSettingsViewData();
-    } else if (state.nav === "new") {
+    } else if (state.nav === "new" || state.nav === "templates") {
       await loadProAssetsData();
     } else if (state.nav === "projects" || state.nav === "queue" || state.nav === "dashboard") {
       loadProjects().then(() => {
@@ -1893,6 +2570,9 @@
     if (state.nav === "new") {
       main.innerHTML = newProjectHTML();
       bindNewProject();
+    } else if (state.nav === "templates") {
+      main.innerHTML = templatesPageHTML();
+      bindTemplatesPage();
     } else if (state.nav === "projects") {
       main.innerHTML = projectsLibraryHTML();
       bindProjectsLibrary();

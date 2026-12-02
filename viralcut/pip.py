@@ -17,7 +17,11 @@ from . import utils
 from .config import ASSETS_DIR
 
 _MODEL = ASSETS_DIR / "models" / "yunet.onnx"
-_MAX_CAM_SHARE = 0.34  # окно камеры не больше трети ширины кадра
+_MAX_CAM_SHARE = 0.36  # окно камеры не больше ~трети ширины кадра
+LAYOUTS = ("split_top", "overlay")
+CONTENT_FITS = ("cover", "blur")
+SPLIT_PRESETS = (0.34, 0.38, 0.42, 0.48)
+CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
 
 
 def _detector():
@@ -161,13 +165,25 @@ def detect_facecam(source: Path, start: float = 0.0, end: Optional[float] = None
     mid = len(items) // 2
     fw, fh = widths[mid], heights[mid]
     fx, fy = xs[mid], ys[mid]
-    pad = 0.5
-    cam_w = min(int(fw * (1 + pad * 2)), int(width * _MAX_CAM_SHARE))
-    cam_h = min(int(fh * (1 + pad * 2)), int(height * _MAX_CAM_SHARE))
+    # Широкоформатная рамка стримера (голова + плечи + фон камеры ~16:10)
+    cam_w = min(max(int(fw * 2.55), 140), int(width * _MAX_CAM_SHARE))
+    cam_h = min(max(int(fh * 1.95), 100), int(height * _MAX_CAM_SHARE))
+    # Держим приятное горизонтальное соотношение для верхней полосы split_top
+    if cam_w < int(cam_h * 1.25):
+        cam_w = min(int(cam_h * 1.35), int(width * _MAX_CAM_SHARE))
     cx = fx + fw / 2
-    cy = fy + fh / 2
+    cy = fy + fh * 0.56  # чуть ниже центра лица, чтобы плечи попадали в кадр
     x = max(0, min(int(cx - cam_w / 2), width - cam_w))
     y = max(0, min(int(cy - cam_h / 2), height - cam_h))
+    # Если рамка почти касается края экрана (< 5%), аккуратно прижимаем к краю
+    if x < int(width * 0.05):
+        x = 0
+    elif width - (x + cam_w) < int(width * 0.05):
+        x = max(0, width - cam_w)
+    if y < int(height * 0.05):
+        y = 0
+    elif height - (y + cam_h) < int(height * 0.05):
+        y = max(0, height - cam_h)
     return {
         "x": x, "y": y, "w": cam_w, "h": cam_h,
         "corner": _corner(cx, cy, width, height),
@@ -175,6 +191,142 @@ def detect_facecam(source: Path, start: float = 0.0, end: Optional[float] = None
         "drift": round(spread * 100, 1),
         "source": [width, height],
     }
+
+
+def normalize_pip_config(raw: Any) -> Optional[Dict[str, Any]]:
+    """Приводит настройки окна стримера (`pip` / `split_top`) к безопасному виду."""
+    if not isinstance(raw, dict) or not raw.get("enabled"):
+        return None
+    layout = str(raw.get("layout") or "split_top").strip().lower()
+    if layout not in LAYOUTS:
+        layout = "split_top"
+    content_fit = str(raw.get("content_fit") or "cover").strip().lower()
+    if content_fit not in CONTENT_FITS:
+        content_fit = "cover"
+    try:
+        split_ratio = round(max(0.28, min(0.55, float(raw.get("split_ratio") or 0.38))), 2)
+    except (TypeError, ValueError):
+        split_ratio = 0.38
+    cam_in = raw.get("cam")
+    cam: Optional[Dict[str, Any]] = None
+    if isinstance(cam_in, dict):
+        try:
+            cw = int(cam_in.get("w") or 0)
+            ch = int(cam_in.get("h") or 0)
+            cx = max(0, int(cam_in.get("x") or 0))
+            cy = max(0, int(cam_in.get("y") or 0))
+            if cw >= 32 and ch >= 32:
+                cam = {"x": cx, "y": cy, "w": cw, "h": ch}
+                if isinstance(cam_in.get("source"), (list, tuple)) and len(cam_in["source"]) >= 2:
+                    cam["source"] = [int(cam_in["source"][0]), int(cam_in["source"][1])]
+                if cam_in.get("corner") in CORNERS:
+                    cam["corner"] = str(cam_in["corner"])
+        except (TypeError, ValueError):
+            cam = None
+    corner = str(raw.get("cam_corner") or "").strip().lower()
+    if corner not in CORNERS:
+        corner = cam.get("corner") if cam and cam.get("corner") in CORNERS else None
+    try:
+        cam_share = round(max(0.15, min(0.45, float(raw.get("cam_share") or 0.28))), 2)
+    except (TypeError, ValueError):
+        cam_share = 0.28
+    pos_in = raw.get("pos")
+    if isinstance(pos_in, (list, tuple)) and len(pos_in) >= 2:
+        try:
+            pos = [max(0.0, min(1.0, float(pos_in[0]))), max(0.0, min(1.0, float(pos_in[1])))]
+        except (TypeError, ValueError):
+            pos = [0.72, 0.78]
+    else:
+        pos = [0.72, 0.78]
+    try:
+        size = round(max(0.12, min(0.45, float(raw.get("size") or 0.28))), 2)
+    except (TypeError, ValueError):
+        size = 0.28
+    raw_radius = raw.get("radius")
+    try:
+        radius = 20 if raw_radius is None else max(0, min(60, int(raw_radius)))
+    except (TypeError, ValueError):
+        radius = 20
+    return {
+        "enabled": True,
+        "layout": layout,
+        "split_ratio": split_ratio,
+        "content_fit": content_fit,
+        "cam": cam,
+        "cam_corner": corner,
+        "cam_share": cam_share,
+        "pos": pos,
+        "size": size,
+        "radius": radius,
+    }
+
+
+def corner_cam_box(source_w: int, source_h: int, corner: str, share: float = 0.28) -> Dict[str, int]:
+    """Строит прямоугольник вебки в выбранном углу исходника (соотношение 16:10)."""
+    sw = max(64, int(source_w or 1920))
+    sh = max(64, int(source_h or 1080))
+    cw = max(64, int(round(sw * max(0.15, min(0.45, float(share))))))
+    ch = max(64, int(round(cw * 0.62)))
+    ch = min(ch, int(sh * 0.45))
+    margin_x = int(round(sw * 0.015))
+    margin_y = int(round(sh * 0.015))
+    cx = margin_x if "left" in str(corner) else max(0, sw - cw - margin_x)
+    cy = margin_y if "top" in str(corner) else max(0, sh - ch - margin_y)
+    return {"x": cx, "y": cy, "w": cw, "h": ch}
+
+
+def build_stream_split_filters(
+    cam: Dict[str, Any],
+    w: int,
+    h: int,
+    *,
+    split_ratio: float = 0.38,
+    content_fit: str = "cover",
+    src: str = "[0:v]",
+    source_w: int = 1920,
+    source_h: int = 1080,
+) -> str:
+    """Раскладка стрима: рамка стримера (вебка) сверху, основной контент/геймплей снизу.
+
+    Возвращает граф фильтров FFmpeg, заканчивающийся меткой `[base]`.
+    """
+    ratio = max(0.28, min(0.55, float(split_ratio or 0.38)))
+    top_h = int(round(h * ratio))
+    top_h -= top_h % 2
+    bot_h = h - top_h
+    bot_h -= bot_h % 2
+    top_h = h - bot_h
+
+    cw = max(32, min(int(cam["w"]), max(64, source_w)))
+    ch = max(32, min(int(cam["h"]), max(64, source_h)))
+    cx = max(0, min(int(cam["x"]), max(0, source_w - cw)))
+    cy = max(0, min(int(cam["y"]), max(0, source_h - ch)))
+
+    top_chain = (
+        f"[_st_cam]crop={cw}:{ch}:{cx}:{cy},"
+        f"scale={w}:{top_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={w}:{top_h},unsharp=5:5:0.6:5:5:0.0,fps=30,setsar=1,setpts=PTS-STARTPTS[_st_top]"
+    )
+
+    if content_fit == "blur":
+        # Показывает весь широкий экран/браузер целиком поверх тёмного размытого фона
+        bot_chain = (
+            f"[_st_main]split=2[_stb_bg][_stb_fg];"
+            f"[_stb_bg]scale={w}:{bot_h}:force_original_aspect_ratio=increase,crop={w}:{bot_h},"
+            f"boxblur=20:2,eq=brightness=-0.16,setsar=1[_stb_b];"
+            f"[_stb_fg]scale={w}:{bot_h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[_stb_f];"
+            f"[_stb_b][_stb_f]overlay=(W-w)/2:(H-h)/2,"
+            f"drawbox=x=0:y=0:w=iw:h=3:color=#141418@0.95:t=fill,fps=30,setsar=1,setpts=PTS-STARTPTS[_st_bot]"
+        )
+    else:
+        # Заполняем нижнюю панель основным контентом по центру (как в топовых нарезках стримов)
+        bot_chain = (
+            f"[_st_main]scale={w}:{bot_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={w}:{bot_h}:(iw-{w})/2:(ih-{bot_h})/2,"
+            f"drawbox=x=0:y=0:w=iw:h=3:color=#141418@0.95:t=fill,fps=30,setsar=1,setpts=PTS-STARTPTS[_st_bot]"
+        )
+
+    return f"{src}split=2[_st_cam][_st_main];{top_chain};{bot_chain};[_st_top][_st_bot]vstack=inputs=2[base]"
 
 
 # --- маска со скруглёнными углами -------------------------------------------

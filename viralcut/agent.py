@@ -15,14 +15,14 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-MAX_STEPS = 6
+MAX_STEPS = 10
 
-AGENT_RULES = """Ты — агент приложения ViralCut и полностью выполняешь задание пользователя.
+AGENT_RULES = """Ты — автономный агент видеостудии KrlzCut с полным контролем всех инструментов.
 Работай по шагам: на каждом шаге либо выполняй действия, либо дай финальный ответ.
 Правила:
-- Не спрашивай разрешения на действия, которые есть в списке: просто делай.
+- Не спрашивай разрешения на действия, которые есть в списке: просто делай (включая смену любых разрешений, нарезку, генерацию шариков, раскладку стрима, применение шаблонов).
 - Если действие вернуло ошибку — исправь параметры и попробуй снова (не больше одного раза).
-- Не выдумывай сущности: id проектов и клипов бери из состояния и результатов.
+- Не выдумывай сущности: id проектов, клипов, шаблонов и роликов бери из состояния и результатов.
 - Когда задание выполнено, ответь коротким итогом без JSON-блока.
 - Пиши по-русски, без воды."""
 
@@ -41,6 +41,14 @@ def _results_text(results: List[Dict[str, Any]]) -> str:
         extra = ""
         if result.get("project_id"):
             extra += f" | project_id={result['project_id']}"
+        if result.get("template_id"):
+            extra += f" | template_id={result['template_id']}"
+        if result.get("share_code"):
+            extra += f" | share_code={result['share_code']}"
+        if result.get("game_clip_id"):
+            extra += f" | game_clip_id={result['game_clip_id']}"
+        if result.get("cam"):
+            extra += f" | cam={json.dumps(result['cam'], ensure_ascii=False)}"
         if result.get("advice"):
             extra += " | совет: " + str(result["advice"])
         if result.get("projects"):

@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
-from . import utils
+from . import balls_gen, utils
 from .config import DATA_DIR, ffmpeg
 
 GAME_DIR = DATA_DIR / "game_clips"
@@ -26,6 +26,12 @@ META_PATH = GAME_DIR / "clips.json"
 MAX_BYTES = 2 * 1024 * 1024 * 1024  # 2 ГБ на фоновый ролик
 ALLOWED_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 SPLIT_PRESETS = ("50/50", "55/45", "60/40", "65/35", "70/30")
+GROUPS = ("balls", "video", "custom")
+GROUP_LABELS = {
+    "balls": "Шарики",
+    "video": "Видео",
+    "custom": "Мои",
+}
 _LOCK = threading.Lock()
 
 BUILTIN_LOOPS = [
@@ -34,6 +40,7 @@ BUILTIN_LOOPS = [
         "name": "Неоновые волны (встроенный)",
         "file": "builtin_neon_waves.mp4",
         "builtin": True,
+        "group": "video",
         "lavfi": "gradients=s=720x540:r=30:d=8:speed=0.9:c0=0x7c3aed:c1=0xec4899:c2=0x06b6d4:c3=0x1e1b4b,format=yuv420p",
     },
     {
@@ -41,9 +48,17 @@ BUILTIN_LOOPS = [
         "name": "Космический импульс (встроенный)",
         "file": "builtin_plasma_pulse.mp4",
         "builtin": True,
+        "group": "video",
         "lavfi": "life=s=180x135:r=30:mold=10:death_color=#0f0c29:life_color=#c084fc:ratio=0.18,scale=720:540:flags=neighbor,gblur=sigma=1.2,format=yuv420p",
     },
 ]
+
+
+def normalize_group(raw: Any, default: str = "custom") -> str:
+    g = str(raw or "").strip().lower()
+    if g in GROUPS:
+        return g
+    return default if default in GROUPS else "custom"
 
 
 def _load_meta() -> List[Dict[str, Any]]:
@@ -112,8 +127,25 @@ def _clean_tags(raw: Any) -> List[str]:
     return out
 
 
-def list_clips() -> List[Dict[str, Any]]:
-    """Возвращает все доступные ролики слоя игры (загруженные + встроенные)."""
+def _public_item(item: Dict[str, Any], path: Path) -> Dict[str, Any]:
+    out = {
+        "id": item["id"],
+        "name": item.get("name") or path.stem,
+        "duration": round(float(item.get("duration") or 0), 1),
+        "size": path.stat().st_size if path.is_file() else 0,
+        "builtin": False,
+        "group": normalize_group(item.get("group"), default="custom"),
+        "tags": _clean_tags(item.get("tags")),
+        "url": f"/api/game-clips/{item['id']}/video",
+    }
+    if isinstance(item.get("generator_config"), dict):
+        out["generator_config"] = item["generator_config"]
+    return out
+
+
+def list_clips(group: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Возвращает ролики слоя игры, опционально отфильтрованные по группе (`balls`/`video`/`custom`)."""
+    want_group = normalize_group(group, default="") if group else ""
     out: List[Dict[str, Any]] = []
     with _LOCK:
         user_items = _load_meta()
@@ -121,22 +153,21 @@ def list_clips() -> List[Dict[str, Any]]:
         path = GAME_DIR / str(item.get("file") or "")
         if not path.is_file():
             continue
-        out.append({
-            "id": item["id"],
-            "name": item.get("name") or path.stem,
-            "duration": round(float(item.get("duration") or 0), 1),
-            "size": path.stat().st_size,
-            "builtin": False,
-            "tags": _clean_tags(item.get("tags")),
-            "url": f"/api/game-clips/{item['id']}/video",
-        })
+        pub = _public_item(item, path)
+        if want_group and pub["group"] != want_group:
+            continue
+        out.append(pub)
     for spec in BUILTIN_LOOPS:
+        spec_group = normalize_group(spec.get("group"), default="video")
+        if want_group and spec_group != want_group:
+            continue
         out.append({
             "id": spec["id"],
             "name": spec["name"],
             "duration": 8.0,
             "size": (GAME_DIR / spec["file"]).stat().st_size if (GAME_DIR / spec["file"]).is_file() else 0,
             "builtin": True,
+            "group": spec_group,
             "tags": ["builtin"],
             "url": f"/api/game-clips/{spec['id']}/video",
         })
@@ -159,48 +190,69 @@ def resolve_path(clip_id: Optional[str]) -> Optional[Path]:
     return None
 
 
-def add_clip(filename: str, data_path: Path, tags: Any = None) -> Dict[str, Any]:
-    """Регистрирует загруженный пользователем ролик слоя игры."""
+def add_clip(filename: str, data_path: Path, tags: Any = None, *,
+             group: str = "custom", name: Optional[str] = None,
+             generator_config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Регистрирует ролик слоя игры в выбранной группе (`balls`, `video`, `custom`)."""
     suffix = Path(filename or "game.mp4").suffix.lower()
     if suffix not in ALLOWED_SUFFIXES:
         raise ValueError(f"Формат {suffix or '?'} не поддерживается для слоя игры")
     info = utils.probe(data_path)
     if not info.get("has_video") or not info.get("duration"):
         raise ValueError("Файл не похож на видео")
-    clean_name = re.sub(r"[^\w\-. ()А-Яа-яЁё]+", " ", Path(filename or "clip").stem).strip()[:64] or "Игровой ролик"
-    cid = "game_" + hashlib.sha1(f"{clean_name}:{time.time()}".encode("utf-8")).hexdigest()[:10]
+    raw_name = name if (name and str(name).strip()) else Path(filename or "clip").stem
+    clean_name = re.sub(r"[^\w\-. ()·А-Яа-яЁё]+", " ", str(raw_name)).strip()[:64] or "Игровой ролик"
+    cid = "game_" + hashlib.sha1(f"{clean_name}:{time.time()}:{os.urandom(3).hex()}".encode("utf-8")).hexdigest()[:10]
     GAME_DIR.mkdir(parents=True, exist_ok=True)
     target = GAME_DIR / f"{cid}{suffix}"
     shutil.move(str(data_path), str(target))
     clean_tags = _clean_tags(tags)
-    entry = {
+    norm_group = normalize_group(group, default="custom")
+    entry: Dict[str, Any] = {
         "id": cid,
         "name": clean_name,
         "file": target.name,
+        "group": norm_group,
         "duration": round(float(info["duration"]), 2),
         "width": int(info["width"]),
         "height": int(info["height"]),
         "tags": clean_tags,
         "created_at": round(time.time(), 2),
     }
+    if isinstance(generator_config, dict):
+        entry["generator_config"] = generator_config
     with _LOCK:
         items = _load_meta()
         items.insert(0, entry)
         _save_meta(items)
-    return {
-        "id": cid,
-        "name": clean_name,
-        "duration": entry["duration"],
-        "size": target.stat().st_size,
-        "builtin": False,
-        "tags": clean_tags,
-        "url": f"/api/game-clips/{cid}/video",
-    }
+    return _public_item(entry, target)
+
+
+def generate_ball_clip(raw_config: Any) -> Dict[str, Any]:
+    """Генерирует satisfying-видео «Шарики» и сохраняет его в группу `balls`."""
+    cfg = balls_gen.normalize_config(raw_config)
+    GAME_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = GAME_DIR / f".gen_balls_{os.urandom(4).hex()}.mp4"
+    try:
+        res = balls_gen.generate_video(cfg, tmp)
+        tags = ["balls", cfg["mode"], cfg["palette"]]
+        return add_clip(
+            f"{cfg['mode']}_{cfg['palette']}.mp4",
+            tmp,
+            tags=tags,
+            group="balls",
+            name=cfg["name"],
+            generator_config=res["config"],
+        )
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def update_clip(clip_id: str, *, name: Optional[str] = None,
-                tags: Optional[Any] = None) -> Optional[Dict[str, Any]]:
-    """Обновляет название и/или теги пользовательского ролика слоя игры."""
+                tags: Optional[Any] = None,
+                group: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Обновляет название, теги и/или группу пользовательского ролика слоя игры."""
     cid = str(clip_id or "").strip()
     if not cid or any(spec["id"] == cid for spec in BUILTIN_LOOPS):
         return None
@@ -210,11 +262,13 @@ def update_clip(clip_id: str, *, name: Optional[str] = None,
         for item in items:
             if item.get("id") == cid:
                 if name is not None:
-                    clean_name = re.sub(r"[^\w\-. ()А-Яа-яЁё]+", " ", str(name)).strip()[:64]
+                    clean_name = re.sub(r"[^\w\-. ()·А-Яа-яЁё]+", " ", str(name)).strip()[:64]
                     if clean_name:
                         item["name"] = clean_name
                 if tags is not None:
                     item["tags"] = _clean_tags(tags)
+                if group is not None and str(group).strip().lower() in GROUPS:
+                    item["group"] = str(group).strip().lower()
                 updated = dict(item)
                 break
         if updated is not None:
@@ -222,15 +276,7 @@ def update_clip(clip_id: str, *, name: Optional[str] = None,
     if updated is None:
         return None
     path = GAME_DIR / str(updated.get("file") or "")
-    return {
-        "id": cid,
-        "name": updated.get("name") or path.stem,
-        "duration": round(float(updated.get("duration") or 0), 1),
-        "size": path.stat().st_size if path.is_file() else 0,
-        "builtin": False,
-        "tags": _clean_tags(updated.get("tags")),
-        "url": f"/api/game-clips/{cid}/video",
-    }
+    return _public_item(updated, path)
 
 
 def delete_clip(clip_id: str) -> bool:
@@ -321,6 +367,8 @@ def normalize_pool_config(raw: Any) -> Optional[Dict[str, Any]]:
     if split not in SPLIT_PRESETS:
         split = "60/40"
     tag = str(raw.get("tag") or "all").strip().lower()[:28] or "all"
+    raw_group = str(raw.get("group") or "all").strip().lower()
+    group = raw_group if raw_group in GROUPS else "all"
     raw_ids = raw.get("clip_ids")
     clip_ids: List[str] = []
     if isinstance(raw_ids, (list, tuple)):
@@ -340,6 +388,7 @@ def normalize_pool_config(raw: Any) -> Optional[Dict[str, Any]]:
         game_zoom = 1.0
     return {
         "enabled": True,
+        "group": group,
         "tag": tag,
         "clip_ids": clip_ids,
         "split": split,
@@ -360,14 +409,16 @@ def pick_random_from_pool(pool_cfg: Any, clip_len: float,
         return None
 
     clip_ids = set(pool.get("clip_ids") or [])
+    group = str(pool.get("group") or "all").strip().lower()
     tag = str(pool.get("tag") or "all").strip().lower()
+    scoped = [c for c in all_clips if c.get("group") == group] if group in GROUPS else list(all_clips)
     if clip_ids:
-        candidates = [c for c in all_clips if c["id"] in clip_ids]
+        candidates = [c for c in scoped if c["id"] in clip_ids]
     elif tag and tag != "all":
-        candidates = [c for c in all_clips if tag in (c.get("tags") or [])]
+        candidates = [c for c in scoped if tag in (c.get("tags") or [])]
     else:
-        user_clips = [c for c in all_clips if not c.get("builtin")]
-        candidates = user_clips if user_clips else list(all_clips)
+        user_clips = [c for c in scoped if not c.get("builtin")]
+        candidates = user_clips if user_clips else list(scoped)
 
     if not candidates:
         candidates = list(all_clips)

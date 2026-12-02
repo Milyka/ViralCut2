@@ -73,6 +73,9 @@ hiddenimports = [
     "viralcut.diagnostics",  # разбор app.log импортируется из эндпоинта лениво
     "viralcut.profiles",
     "viralcut.bgm",
+    "viralcut.balls_gen",
+    "viralcut.templates",
+    "viralcut.cli",
     "viralcut.chat_replay",
     "viralcut.bot_notify",
 ] + collect_submodules("yt_dlp_plugins") + collect_submodules("fontTools")

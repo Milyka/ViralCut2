@@ -63,6 +63,7 @@ DEFAULT_OPTIONS: Dict[str, Any] = {
     "sub_offset": 0,
     "sub_speed": "calm",
     "sub_anim": "pop",
+    "sub_style": "classic",
     "sub_outline": True,
     "sub_outline_width": 7,
     "sub_outline_color": "#000000",
@@ -74,6 +75,8 @@ DEFAULT_OPTIONS: Dict[str, Any] = {
     "bgm": None,
     "punch_in_zoom": False,
     "auto_dual_split": True,
+    "auto_stream_split": False,
+    "pip": None,
     "bot_deliver": False,
     "profile_id": "",
     "max_height": 1080,
@@ -83,6 +86,8 @@ DEFAULT_OPTIONS: Dict[str, Any] = {
     "sub_free": None,
     "force_hd": False,
     "cut_pauses": False,
+    "speed": 1.0,
+    "loudnorm": True,
     # ИИ-режим: модель сама выбирает вирусные моменты по заданию пользователя
     "ai_mode": False,
     "ai_prompt": "",
@@ -97,6 +102,11 @@ def normalize_options(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             if value is not None:
                 opts[key] = value
     opts["cut_pauses"] = bool(opts.get("cut_pauses"))
+    try:
+        opts["speed"] = round(max(0.8, min(1.5, float(opts.get("speed", 1.0)))), 2)
+    except (TypeError, ValueError):
+        opts["speed"] = 1.0
+    opts["loudnorm"] = bool(opts.get("loudnorm", True))
     try:
         opts["count"] = int(opts["count"])
     except Exception:
@@ -120,6 +130,8 @@ def normalize_options(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         opts["accent"] = "yellow"
     if opts.get("sub_anim") not in subtitles.ANIMATIONS:
         opts["sub_anim"] = "pop"
+    if opts.get("sub_style") not in subtitles.SUB_STYLES:
+        opts["sub_style"] = "classic"
     opts["sub_outline"] = bool(opts.get("sub_outline", True))
     try:
         opts["sub_outline_width"] = max(0, min(14, int(opts.get("sub_outline_width", 7))))
@@ -127,7 +139,7 @@ def normalize_options(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         opts["sub_outline_width"] = 7
     ocol = str(opts.get("sub_outline_color") or "#000000").strip()
     opts["sub_outline_color"] = ocol if subtitles.is_valid_color(ocol) else "#000000"
-    from . import bgm as _bgm, game_layer as _gl, profiles as _profiles
+    from . import bgm as _bgm, game_layer as _gl, pip as _pip, profiles as _profiles
 
     opts["game_layer"] = _gl.normalize_config(opts.get("game_layer"))
     opts["game_pool"] = _gl.normalize_pool_config(opts.get("game_pool"))
@@ -137,6 +149,8 @@ def normalize_options(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     opts["bgm"] = _bgm.normalize_config(opts.get("bgm"))
     opts["punch_in_zoom"] = bool(opts.get("punch_in_zoom", False))
     opts["auto_dual_split"] = bool(opts.get("auto_dual_split", True))
+    opts["auto_stream_split"] = bool(opts.get("auto_stream_split", False))
+    opts["pip"] = _pip.normalize_pip_config(opts.get("pip")) if isinstance(opts.get("pip"), dict) else None
     opts["bot_deliver"] = bool(opts.get("bot_deliver", False))
     opts["profile_id"] = str(opts.get("profile_id") or "").strip()
     try:
@@ -354,30 +368,10 @@ def _copy_to_download_dir(source: Path, title: str) -> None:
 
 
 def pip_options(opts: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Окно стримера из опций проекта: включено, где камера и где окно."""
-    conf = opts.get("pip") or {}
-    if not conf.get("enabled"):
-        return None
-    cam = conf.get("cam") or {}
-    try:
-        cw = int(cam.get("w") or 0)
-        ch = int(cam.get("h") or 0)
-        cx = int(cam.get("x") or 0)
-        cy = int(cam.get("y") or 0)
-    except (TypeError, ValueError):
-        return None
-    pos = conf.get("pos") or [0.72, 0.78]
-    raw_radius = conf.get("radius")
-    radius = 20 if raw_radius is None else max(0, min(60, int(raw_radius)))
-    result = {
-        "cam": {"x": cx, "y": cy, "w": cw, "h": ch} if cw >= 32 and ch >= 32 else None,
-        "cam_corner": conf.get("cam_corner"),
-        "cam_share": float(conf.get("cam_share") or 0.3),
-        "radius": radius,
-        "size": float(conf.get("size") or 0.28),
-        "pos": [float(pos[0]), float(pos[1])],
-    }
-    return result
+    """Окно стримера из опций проекта/клипа: раскладка `split_top` (вебка сверху) или `overlay`."""
+    from . import pip as _pip
+
+    return _pip.normalize_pip_config((opts or {}).get("pip"))
 
 
 def _clip_settings(opts: Dict[str, Any]) -> Dict[str, Any]:
@@ -388,6 +382,7 @@ def _clip_settings(opts: Dict[str, Any]) -> Dict[str, Any]:
         "sub_font": opts["sub_font"], "sub_position": opts["sub_position"],
         "sub_offset": opts["sub_offset"], "sub_free": opts.get("sub_free"), "sub_speed": opts["sub_speed"],
         "sub_anim": opts.get("sub_anim", "pop"),
+        "sub_style": opts.get("sub_style", "classic"),
         "sub_outline": bool(opts.get("sub_outline", True)),
         "sub_outline_width": int(opts.get("sub_outline_width", 7)),
         "sub_outline_color": opts.get("sub_outline_color", "#000000"),
@@ -398,7 +393,11 @@ def _clip_settings(opts: Dict[str, Any]) -> Dict[str, Any]:
         "bgm": opts.get("bgm"),
         "punch_in_zoom": bool(opts.get("punch_in_zoom", False)),
         "auto_dual_split": bool(opts.get("auto_dual_split", True)),
+        "auto_stream_split": bool(opts.get("auto_stream_split", False)),
+        "pip": opts.get("pip"),
         "segments": bool(opts.get("segments")), "cut_pauses": bool(opts.get("cut_pauses")),
+        "speed": round(max(0.8, min(1.5, float(opts.get("speed", 1.0)))), 2),
+        "loudnorm": bool(opts.get("loudnorm", True)),
     }
 
 
@@ -827,6 +826,32 @@ def process_project(pid: str) -> None:
         if not found:
             raise RuntimeError("Не нашлось связных фрагментов. Попробуйте увеличить длину клипа.")
 
+        # Авто-раскладка стрима (YouTube/Twitch): ищем рамку вебки и ставим её сверху
+        cur_pip = opts.get("pip") if isinstance(opts.get("pip"), dict) else None
+        want_stream_split = bool(
+            opts.get("auto_stream_split")
+            or (cur_pip and cur_pip.get("enabled") and cur_pip.get("layout") == "split_top")
+        )
+        if want_stream_split and not (cur_pip and (cur_pip.get("cam") or cur_pip.get("cam_corner"))):
+            try:
+                from . import pip as _pip_mod
+
+                progress(0.58, "Поиск рамки стримера (вебки)")
+                found_cam = _pip_mod.detect_facecam(source)
+                if found_cam:
+                    opts["pip"] = _pip_mod.normalize_pip_config({
+                        **(cur_pip or {}),
+                        "enabled": True,
+                        "layout": (cur_pip or {}).get("layout") or "split_top",
+                        "split_ratio": (cur_pip or {}).get("split_ratio") or 0.38,
+                        "content_fit": (cur_pip or {}).get("content_fit") or "cover",
+                        "cam": found_cam,
+                        "cam_corner": found_cam.get("corner"),
+                    })
+                    db.update_project(pid, options=opts)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[pip] автопоиск рамки стримера пропущен: {exc}", file=sys.stderr, flush=True)
+
         clip_settings = _clip_settings(opts)
         _check_cancel(pid)
         total = len(found)
@@ -1018,32 +1043,51 @@ def _pause_spans(source: Path, start: float, end: float, *,
         return []
 
 
-def _subtitle_timeline(clip: Dict[str, Any], spans: List[Dict[str, float]]
+def _subtitle_timeline(clip: Dict[str, Any], spans: List[Dict[str, float]],
+                       speed: float = 1.0
                        ) -> Tuple[List[Dict[str, Any]], float, float]:
     words = clip.get("words") or []
+    try:
+        spd = round(max(0.8, min(1.5, float(speed or 1.0))), 2)
+    except (TypeError, ValueError):
+        spd = 1.0
     if not spans:
-        return words, float(clip["start"]), float(clip["end"])
-    end = round(sum(span["end"] - span["start"] for span in spans), 3)
-    return analyze.remap_words(words, spans), 0.0, end
+        sub_start, sub_end = float(clip["start"]), float(clip["end"])
+    else:
+        sub_start = 0.0
+        sub_end = round(sum(span["end"] - span["start"] for span in spans), 3)
+        words = analyze.remap_words(words, spans)
+    if abs(spd - 1.0) >= 0.01:
+        scaled_words = [
+            {
+                **w,
+                "start": round(max(0.0, (float(w["start"]) - sub_start) / spd), 3),
+                "end": round(max(0.0, (float(w["end"]) - sub_start) / spd), 3),
+            }
+            for w in words
+        ]
+        return scaled_words, 0.0, round(max(0.4, (sub_end - sub_start) / spd), 3)
+    return words, sub_start, sub_end
 
 
 def clip_srt(clip: Dict[str, Any]) -> str:
     settings = clip["settings"]
     spans = settings.get("rendered_spans")
+    spd = float(settings.get("speed", 1.0) or 1.0)
     if spans is None and settings.get("cut_pauses") and not settings.get("segments"):
         # У старых клипов план не записывался. Исходный детектор выбирал звук
         # автоматически. Сверяем план с длиной готового MP4, прежде чем его применять.
         output = clip.get("path")
         output_length = utils.media_duration(Path(output)) if output and Path(output).is_file() else 0.0
-        uncut_length = float(clip["end"]) - float(clip["start"])
+        uncut_length = (float(clip["end"]) - float(clip["start"])) / max(0.8, min(1.5, spd))
         if not output_length or abs(output_length - uncut_length) > 0.15:
             project = db.get_project(clip["project_id"]) or {}
             source = project.get("source")
             if source and Path(source).is_file():
                 spans = _pause_spans(Path(source), float(clip["start"]), float(clip["end"]))
-            if not spans or (output_length and abs(_subtitle_timeline(clip, spans)[2] - output_length) > 0.15):
+            if not spans or (output_length and abs(_subtitle_timeline(clip, spans, speed=spd)[2] - output_length) > 0.15):
                 raise ValueError("Пересоберите клип, чтобы восстановить точный тайминг SRT.")
-    return subtitles.to_srt(*_subtitle_timeline(clip, spans or []))
+    return subtitles.to_srt(*_subtitle_timeline(clip, spans or [], speed=spd))
 
 
 def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
@@ -1061,9 +1105,14 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
     # отставали бы на длину вырезанного.
     spans: List[Dict[str, float]] = []
     audio_track = int((opts or {}).get("audio_track") or 0)
+    try:
+        clip_speed = round(max(0.8, min(1.5, float(settings.get("speed", 1.0) or 1.0))), 2)
+    except (TypeError, ValueError):
+        clip_speed = 1.0
+    clip_loudnorm = bool(settings.get("loudnorm", True))
     if settings.get("cut_pauses") and not settings.get("segments"):
         spans = _pause_spans(source, float(clip["start"]), float(clip["end"]), audio_track=audio_track)
-    words, sub_start, sub_end = _subtitle_timeline(clip, spans)
+    words, sub_start, sub_end = _subtitle_timeline(clip, spans, speed=clip_speed)
 
     out_path = out_dir / f"clip_{clip['idx'] + 1:02d}.mp4"
     crop_path = None
@@ -1077,6 +1126,9 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
             )
             if crop_path and spans:
                 crop_path = reframe.remap_crop_path(crop_path, spans, float(clip["start"]))
+            if crop_path and crop_path.get("layout") != "dual_split" and abs(clip_speed - 1.0) >= 0.01:
+                times = crop_path.get("times") or []
+                crop_path = {**crop_path, "times": [round(float(t) / clip_speed, 3) for t in times]}
         except Exception:
             crop_path = None
         # если лиц почти нет (скринкаст, слайды) — заполняем кадр по центру,
@@ -1118,6 +1170,7 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
                 speed=settings.get("sub_speed", "calm"),
                 aspect=settings.get("aspect", "9:16"),
                 animation=settings.get("sub_anim", "pop"),
+                sub_style=settings.get("sub_style", "classic"),
                 outline_enabled=bool(settings.get("sub_outline", True)),
                 outline_width=int(settings.get("sub_outline_width", 7)),
                 outline_color=str(settings.get("sub_outline_color") or "#000000"),
@@ -1127,11 +1180,18 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
             ass_path.write_text(text, encoding="utf-8")
 
         encoded = staged / out_path.name
+        active_pip = (
+            pip_options({"pip": settings.get("pip")})
+            if "pip" in settings and settings.get("pip") is not None
+            else pip_options(opts or {})
+        )
+        if "pip" in settings and settings.get("pip") is False:
+            active_pip = None
         render.render_clip(
             source, clip["start"], clip["end"], encoded, ass_path=ass_path,
             aspect=settings.get("aspect", "9:16"), mode=mode,
             focus_x=float(settings.get("focus_x", 0.5)), on_progress=on_progress,
-            crop_path=crop_path, pip=pip_options(opts or {}),
+            crop_path=crop_path, pip=active_pip,
             audio_track=audio_track, spans=spans or None,
             game_layer=settings.get("game_layer"),
             watermark=settings.get("watermark"),
@@ -1139,6 +1199,8 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
             outro_asset_id=settings.get("outro_asset_id") or None,
             bgm=settings.get("bgm"),
             punch_in_zoom=bool(settings.get("punch_in_zoom", False)),
+            speed=clip_speed,
+            loudnorm=clip_loudnorm,
         )
 
         thumb = preview = None
@@ -1194,9 +1256,9 @@ def rerender_clip(clip_id: str, payload: Dict[str, Any],
         raise RuntimeError("Клип собран в экономном режиме из фрагмента. Шаблон меняется до запуска нарезки.")
     for key in ("aspect", "mode", "subtitles", "accent", "uppercase", "show_hook", "focus_x",
                 "sub_size", "sub_font", "sub_position", "sub_offset", "sub_free", "sub_speed",
-                "sub_anim", "sub_outline", "sub_outline_width", "sub_outline_color",
+                "sub_anim", "sub_style", "sub_outline", "sub_outline_width", "sub_outline_color",
                 "cut_pauses", "game_layer", "watermark", "intro_asset_id", "outro_asset_id",
-                "bgm", "punch_in_zoom", "auto_dual_split"):
+                "bgm", "punch_in_zoom", "auto_dual_split", "speed", "loudnorm"):
         if key in payload and payload[key] is not None:
             settings[key] = payload[key]
     if "game_layer" in payload and payload["game_layer"] is None:
@@ -1462,6 +1524,9 @@ def detect_project_pip(pid: str) -> Dict[str, Any]:
     current = dict(options.get("pip") or {})
     if found:
         current["enabled"] = True
+        current.setdefault("layout", "split_top")
+        current.setdefault("split_ratio", 0.38)
+        current.setdefault("content_fit", "cover")
         current["cam"] = {
             "x": int(found["x"]),
             "y": int(found["y"]),
