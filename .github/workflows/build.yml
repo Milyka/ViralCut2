@@ -53,6 +53,20 @@ jobs:
       - name: Build
         run: pyinstaller ViralCut.spec --noconfirm --clean
 
+      - name: Bundle game clips pack
+        shell: pwsh
+        run: |
+          $url = "https://github.com/Milyka/ViralCut2/releases/download/v2.2.0/KrlzCut-game-clips-pack.zip"
+          $pack = "$env:RUNNER_TEMP\game-clips-pack.zip"
+          try {
+            Invoke-WebRequest -Uri $url -OutFile $pack -UseBasicParsing -TimeoutSec 180
+            New-Item -ItemType Directory -Force -Path "dist\KrlzCut\game_clips" | Out-Null
+            Expand-Archive -Path $pack -DestinationPath "dist\KrlzCut\game_clips" -Force
+            Get-ChildItem "dist\KrlzCut\game_clips" | Select-Object Name, Length
+          } catch {
+            Write-Warning "Не удалось скачать пакет фоновых видео ($url): $_"
+          }
+
       - name: Verify VC++ Runtime version
         shell: pwsh
         run: |
@@ -95,6 +109,10 @@ jobs:
             $diag = Invoke-RestMethod "$base/api/diagnostics?tail=5" -TimeoutSec 5
             if (-not $diag.report) { throw "/api/diagnostics вернул пустой отчёт" }
             Write-Host $diag.report
+
+            $gl = Invoke-RestMethod "$base/api/game-clips" -TimeoutSec 5
+            Write-Host ("Game clips bundled: {0}" -f $gl.clips.Count)
+            if ($gl.clips.Count -lt 6) { throw "Ожидалось >= 6 роликов Слоя игры (4 видео + 2 шарика), найдено: $($gl.clips.Count)" }
           } finally {
             if (Test-Path "$env:VIRALCUT_DATA\app.log") {
               Write-Host "--- app.log (хвост) ---"

@@ -8,5 +8,6 @@
 - **Функции ViralCut2 без ошибок:** 8 форматов (`9:16`, `4:5`, `1:1`, `16:9`, `3:4`, `2:3`, `4:3`, `21:9`), скорость `0.8×–1.5×`, переключатель `-14 LUFS`, `Word-Pop` и 5 стилей субтитров, звуковая волна в редакторе, бенчмарк энкодеров (`h264_mf`), встроенный BGM и экспорт обложек JPG.
 
 ### Быстрый старт (Windows)
-1. Скачайте `KrlzCut-2.2.0-windows-x64.zip` ниже, распакуйте и запустите `KrlzCut.exe`.
-2. Для запуска из консоли: `krlzcut.cmd status`, `krlzcut.cmd cut "<URL или файл>" --stream-split --aspect 9:16`.
+1. Скачайте `KrlzCut-2.2.0-windows-x64.zip` ниже, распакуйте и запустите `KrlzCut.exe` — все 4 фоновых видео (`Minecraft Паркур`, `Subway Surfers`, `Satisfying Slime ASMR`, `Color Block`) и 2 пресета «Шарики» (`Кольца Неон`, `Спираль Соты`) уже вшиты внутрь сборки (`game_clips/`).
+2. Для запуска из исходников пакет видео также приложен отдельно (`KrlzCut-game-clips-pack.zip` — распаковать в `data/game_clips/`).
+3. Для запуска из консоли: `krlzcut.cmd status`, `krlzcut.cmd cut "<URL или файл>" --stream-split --aspect 9:16`.

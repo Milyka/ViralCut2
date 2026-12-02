@@ -13,13 +13,14 @@ import os
 import random
 import re
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import balls_gen, utils
-from .config import DATA_DIR, ffmpeg
+from .config import ASSETS_DIR, DATA_DIR, ffmpeg
 
 GAME_DIR = DATA_DIR / "game_clips"
 META_PATH = GAME_DIR / "clips.json"
@@ -61,14 +62,38 @@ def normalize_group(raw: Any, default: str = "custom") -> str:
     return default if default in GROUPS else "custom"
 
 
-def _load_meta() -> List[Dict[str, Any]]:
+def _bundled_dirs() -> List[Path]:
+    """Папки с предустановленными видео из релиза (рядом с KrlzCut.exe или в assets/game_clips)."""
+    candidates: List[Path] = [ASSETS_DIR / "game_clips"]
+    if getattr(sys, "frozen", False):
+        candidates.insert(0, Path(sys.executable).resolve().parent / "game_clips")
+    out: List[Path] = []
+    seen = {GAME_DIR.resolve()}
+    for d in candidates:
+        try:
+            resolved = d.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not resolved.is_dir():
+            continue
+        if (resolved / "clips.json").is_file():
+            seen.add(resolved)
+            out.append(resolved)
+    return out
+
+
+def _load_meta_from(meta_path: Path) -> List[Dict[str, Any]]:
     try:
-        data = json.loads(META_PATH.read_text(encoding="utf-8"))
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
         if isinstance(data, list):
             return [item for item in data if isinstance(item, dict) and item.get("id")]
     except (OSError, ValueError):
         pass
     return []
+
+
+def _load_meta() -> List[Dict[str, Any]]:
+    return _load_meta_from(META_PATH)
 
 
 def _save_meta(items: List[Dict[str, Any]]) -> None:
@@ -127,13 +152,14 @@ def _clean_tags(raw: Any) -> List[str]:
     return out
 
 
-def _public_item(item: Dict[str, Any], path: Path) -> Dict[str, Any]:
+def _public_item(item: Dict[str, Any], path: Path, *, bundled: bool = False) -> Dict[str, Any]:
     out = {
         "id": item["id"],
         "name": item.get("name") or path.stem,
         "duration": round(float(item.get("duration") or 0), 1),
         "size": path.stat().st_size if path.is_file() else 0,
-        "builtin": False,
+        "builtin": bundled,
+        "bundled": bundled,
         "group": normalize_group(item.get("group"), default="custom"),
         "tags": _clean_tags(item.get("tags")),
         "url": f"/api/game-clips/{item['id']}/video",
@@ -147,16 +173,30 @@ def list_clips(group: Optional[str] = None) -> List[Dict[str, Any]]:
     """Возвращает ролики слоя игры, опционально отфильтрованные по группе (`balls`/`video`/`custom`)."""
     want_group = normalize_group(group, default="") if group else ""
     out: List[Dict[str, Any]] = []
+    seen_ids = set()
     with _LOCK:
         user_items = _load_meta()
     for item in user_items:
         path = GAME_DIR / str(item.get("file") or "")
         if not path.is_file():
             continue
-        pub = _public_item(item, path)
+        seen_ids.add(item["id"])
+        pub = _public_item(item, path, bundled=False)
         if want_group and pub["group"] != want_group:
             continue
         out.append(pub)
+    for bdir in _bundled_dirs():
+        for item in _load_meta_from(bdir / "clips.json"):
+            if item["id"] in seen_ids:
+                continue
+            path = bdir / str(item.get("file") or "")
+            if not path.is_file():
+                continue
+            seen_ids.add(item["id"])
+            pub = _public_item(item, path, bundled=True)
+            if want_group and pub["group"] != want_group:
+                continue
+            out.append(pub)
     for spec in BUILTIN_LOOPS:
         spec_group = normalize_group(spec.get("group"), default="video")
         if want_group and spec_group != want_group:
@@ -167,6 +207,7 @@ def list_clips(group: Optional[str] = None) -> List[Dict[str, Any]]:
             "duration": 8.0,
             "size": (GAME_DIR / spec["file"]).stat().st_size if (GAME_DIR / spec["file"]).is_file() else 0,
             "builtin": True,
+            "bundled": False,
             "group": spec_group,
             "tags": ["builtin"],
             "url": f"/api/game-clips/{spec['id']}/video",
@@ -186,6 +227,11 @@ def resolve_path(clip_id: Optional[str]) -> Optional[Path]:
         for item in _load_meta():
             if item.get("id") == cid:
                 path = GAME_DIR / str(item.get("file") or "")
+                return path if path.is_file() else None
+    for bdir in _bundled_dirs():
+        for item in _load_meta_from(bdir / "clips.json"):
+            if item.get("id") == cid:
+                path = bdir / str(item.get("file") or "")
                 return path if path.is_file() else None
     return None
 

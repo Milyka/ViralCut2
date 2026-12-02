@@ -161,6 +161,33 @@ class GameLayerThreeGroupsTests(unittest.TestCase):
                 self.assertEqual(del_resp.status_code, 200)
                 self.assertEqual(game_layer.list_clips(group="custom"), [])
 
+    def test_bundled_game_clips_pack_auto_discovered(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            data_dir = root / "user_data"
+            bundle_dir = root / "bundled_pack"
+            data_dir.mkdir()
+            bundle_dir.mkdir()
+            mp4 = bundle_dir / "game_demo.mp4"
+            balls_gen.generate_video(
+                {"mode": "rings", "palette": "neon_cyber", "duration": 2, "sound": False, "seed": 3},
+                mp4,
+            )
+            (bundle_dir / "clips.json").write_text(
+                '[{"id":"game_demo","name":"Minecraft Паркур","file":"game_demo.mp4","group":"video","duration":2.0,"tags":["minecraft"]}]',
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(game_layer, "GAME_DIR", data_dir),
+                mock.patch.object(game_layer, "META_PATH", data_dir / "clips.json"),
+                mock.patch.object(game_layer, "_bundled_dirs", return_value=[bundle_dir]),
+            ):
+                vids = game_layer.list_clips(group="video")
+                found = next((c for c in vids if c["id"] == "game_demo"), None)
+                self.assertIsNotNone(found)
+                self.assertTrue(found["bundled"])
+                self.assertEqual(game_layer.resolve_path("game_demo"), mp4)
+
 
 if __name__ == "__main__":
     unittest.main()
