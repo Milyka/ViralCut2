@@ -705,6 +705,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not hasattr(parsed, "func"):
         parser.print_help()
         return 0
+    if parsed.command != "serve":
+        db.init_db()
     try:
         return int(parsed.func(parsed) or 0)
     except Exception as exc:  # noqa: BLE001
