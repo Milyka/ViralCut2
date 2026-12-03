@@ -254,6 +254,12 @@
     const hasInitWm = ed.keepWatermark;
     const hasInitIntro = ed.keepIntro;
     const hasInitOutro = ed.keepOutro;
+    // Готовый MP4 уже содержит вшитые субтитры/хук: не накладываем второй HTML-слой,
+    // пока пользователь не начал менять оформление или текст субтитров.
+    const clipHasBurnedSubs = clip.status === "ready" && (clip.settings ? clip.settings.subtitles !== false : true);
+    const clipHasBurnedHook = clipHasBurnedSubs && (clip.settings ? clip.settings.show_hook !== false : true) && Boolean((clip.hook || "").trim());
+    ed.subOverlayVisible = !clipHasBurnedSubs;
+    ed.hookOverlayVisible = !clipHasBurnedHook;
 
     const modal = $("#modal");
     modal.classList.remove("hidden");
@@ -836,8 +842,10 @@
         mainVid.style.transform = "none";
       }
 
-      // Subtitle position & typography
-      subOverlay.style.display = ed.subtitles ? "block" : "none";
+      // Subtitle position & typography (не дублируем поверх уже вшитых в MP4 субтитров)
+      const showSubOverlay = Boolean(ed.subtitles && ed.subOverlayVisible);
+      subOverlay.style.display = showSubOverlay ? "block" : "none";
+      subOverlay.classList.toggle("preview-cover", Boolean(showSubOverlay && clipHasBurnedSubs));
       subOverlay.style.fontFamily = `"${fontCssFamily(ed.subFont)}", sans-serif`;
       subOverlay.style.fontWeight = "800";
       const vpW = vp.clientWidth || 290;
@@ -867,12 +875,13 @@
         subInner.style.animation = "";
       }
 
-      hookOverlay.style.display = ed.subtitles && ed.showHook && ed.hook.trim() ? "block" : "none";
+      const showHookOverlay = Boolean(ed.subtitles && ed.showHook && ed.hook.trim() && ed.hookOverlayVisible);
+      hookOverlay.style.display = showHookOverlay ? "block" : "none";
       hookOverlay.style.fontFamily = `"${fontCssFamily(ed.subFont)}", sans-serif`;
       hookOverlay.style.fontSize = `${Math.max(12, Math.round(pxSize * 0.85))}px`;
       hookOverlay.textContent = ed.uppercase ? ed.hook.toUpperCase() : ed.hook;
 
-      renderLiveCue(mainVid.currentTime || 0, triggerAnim);
+      if (showSubOverlay) renderLiveCue(mainVid.currentTime || 0, triggerAnim);
     }
 
     function renderLiveCue(t, forceAnim) {
@@ -1138,26 +1147,30 @@
       });
     });
 
+    const markSubEdited = () => { ed.subOverlayVisible = true; };
     $("#topSubsPill")?.addEventListener("click", () => {
       ed.subtitles = !ed.subtitles;
       if ($("#edSubsOn")) $("#edSubsOn").checked = ed.subtitles;
+      if (!ed.subtitles) ed.subOverlayVisible = false;
       applyVisualState(false);
     });
-    $("#edSubsOn")?.addEventListener("change", (e) => { ed.subtitles = e.target.checked; applyVisualState(false); });
-    $("#edUpper")?.addEventListener("change", (e) => { ed.uppercase = e.target.checked; applyVisualState(false); });
-    $("#edShowHook")?.addEventListener("change", (e) => { ed.showHook = e.target.checked; applyVisualState(false); });
+    $("#edSubsOn")?.addEventListener("change", (e) => { ed.subtitles = e.target.checked; if (!ed.subtitles) ed.subOverlayVisible = false; applyVisualState(false); });
+    $("#edUpper")?.addEventListener("change", (e) => { ed.uppercase = e.target.checked; markSubEdited(); applyVisualState(false); });
+    $("#edShowHook")?.addEventListener("change", (e) => { ed.showHook = e.target.checked; ed.hookOverlayVisible = ed.showHook; applyVisualState(false); });
     $("#edCutPauses")?.addEventListener("change", (e) => { ed.cutPauses = e.target.checked; });
-    $("#edFontSel")?.addEventListener("change", (e) => { ed.subFont = e.target.value; applyVisualState(false); });
+    $("#edFontSel")?.addEventListener("change", (e) => { ed.subFont = e.target.value; markSubEdited(); applyVisualState(false); });
     $("#edFontUpload")?.addEventListener("click", () => { state.fontTarget = "#edFontSel"; $("#fontInput")?.click(); });
     $("#edSubSize")?.addEventListener("input", (e) => {
       ed.subSize = Number(e.target.value);
       if ($("#edSubSizeVal")) $("#edSubSizeVal").textContent = String(ed.subSize);
+      markSubEdited();
       applyVisualState(false);
     });
     $("#edSubOff")?.addEventListener("input", (e) => {
       ed.subOffset = Number(e.target.value);
       ed.subFree = null;
       if ($("#edSubOffVal")) $("#edSubOffVal").textContent = String(ed.subOffset);
+      markSubEdited();
       applyVisualState(false);
     });
     $$("[data-ed-pos]").forEach((b) => {
@@ -1165,6 +1178,7 @@
         ed.subPos = b.dataset.edPos;
         ed.subFree = null;
         $$("[data-ed-pos]").forEach((x) => x.classList.toggle("active", x.dataset.edPos === ed.subPos));
+        markSubEdited();
         applyVisualState(false);
       });
     });
@@ -1175,12 +1189,14 @@
       if ($("#edSubOff")) $("#edSubOff").value = "0";
       if ($("#edSubOffVal")) $("#edSubOffVal").textContent = "0";
       $$("[data-ed-pos]").forEach((x) => x.classList.toggle("active", x.dataset.edPos === "bottom"));
+      markSubEdited();
       applyVisualState(false);
     });
     $$("[data-ed-anim]").forEach((b) => {
       b.addEventListener("click", () => {
         ed.subAnim = b.dataset.edAnim;
         $$("[data-ed-anim]").forEach((x) => x.classList.toggle("active", x.dataset.edAnim === ed.subAnim));
+        markSubEdited();
         applyVisualState(true);
       });
     });
@@ -1188,6 +1204,7 @@
       b.addEventListener("click", () => {
         ed.subStyle = b.dataset.edSubstyle;
         $$("[data-ed-substyle]").forEach((x) => x.classList.toggle("active", x.dataset.edSubstyle === ed.subStyle));
+        markSubEdited();
         applyVisualState(true);
       });
     });
@@ -1209,6 +1226,7 @@
         if ($("#edUpper")) $("#edUpper").checked = ed.uppercase;
         $$("#edAccentSwatches .swatch").forEach((x) => x.classList.toggle("active", x.dataset.val === ed.accent));
         if ($("#edAccentPicker")) $("#edAccentPicker").value = accentToHex(ed.accent);
+        markSubEdited();
         applyVisualState(true);
       });
     });
@@ -1216,6 +1234,7 @@
       b.addEventListener("click", () => {
         ed.subSpeed = b.dataset.edSpeed;
         $$("[data-ed-speed]").forEach((x) => x.classList.toggle("active", x.dataset.edSpeed === ed.subSpeed));
+        markSubEdited();
       });
     });
 
@@ -1225,18 +1244,21 @@
       ed.accent = sw.dataset.val;
       $$("#edAccentSwatches .swatch").forEach((x) => x.classList.toggle("active", x === sw));
       if ($("#edAccentPicker")) $("#edAccentPicker").value = accentToHex(ed.accent);
+      markSubEdited();
       applyVisualState(false);
     });
     $("#edAccentPicker")?.addEventListener("input", (e) => {
       ed.accent = e.target.value;
       $$("#edAccentSwatches .swatch").forEach((x) => x.classList.remove("active"));
+      markSubEdited();
       applyVisualState(false);
     });
 
-    $("#edOutlineOn")?.addEventListener("change", (e) => { ed.subOutline = e.target.checked; applyVisualState(false); });
+    $("#edOutlineOn")?.addEventListener("change", (e) => { ed.subOutline = e.target.checked; markSubEdited(); applyVisualState(false); });
     $("#edOutlineW")?.addEventListener("input", (e) => {
       ed.subOutlineWidth = Number(e.target.value);
       if ($("#edOutlineWVal")) $("#edOutlineWVal").textContent = `${ed.subOutlineWidth} px`;
+      markSubEdited();
       applyVisualState(false);
     });
     $$("[data-out-color]").forEach((b) => {
@@ -1244,21 +1266,24 @@
         ed.subOutlineColor = b.dataset.outColor;
         $$("[data-out-color]").forEach((x) => x.classList.toggle("active", x === b));
         if ($("#edOutlinePicker")) $("#edOutlinePicker").value = ed.subOutlineColor;
+        markSubEdited();
         applyVisualState(false);
       });
     });
     $("#edOutlinePicker")?.addEventListener("input", (e) => {
       ed.subOutlineColor = e.target.value;
       $$("[data-out-color]").forEach((x) => x.classList.remove("active"));
+      markSubEdited();
       applyVisualState(false);
     });
 
-    $("#edHookInput")?.addEventListener("input", (e) => { ed.hook = e.target.value; applyVisualState(false); });
+    $("#edHookInput")?.addEventListener("input", (e) => { ed.hook = e.target.value; ed.hookOverlayVisible = true; applyVisualState(false); });
     $("#edTextInput")?.addEventListener("input", (e) => {
       ed.text = e.target.value;
       ed.textDirty = true;
+      markSubEdited();
       cues = buildLocalCues(clip, ed.text);
-      renderLiveCue(mainVid.currentTime || 0, false);
+      applyVisualState(false);
     });
     $("#edCaptionInput")?.addEventListener("input", (e) => { ed.caption = e.target.value; });
 

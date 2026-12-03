@@ -116,6 +116,42 @@ class TestAspectsSpeedAndLoudnormV220(unittest.TestCase):
         self.assertIn("\\1a&HFF&\\3c", ass_neon)
         self.assertIn("\\blur6\\shad0", ass_neon)
 
+    def test_subtitles_never_overlap_even_with_duplicate_whisper_timestamps(self) -> None:
+        # Плотные и совпадающие тайминги из Whisper не должны давать 2 субтитров одновременно
+        tricky_words = [
+            {"word": "Then", "start": 1.00, "end": 1.01},
+            {"word": "I", "start": 1.01, "end": 1.02},
+            {"word": "started", "start": 1.02, "end": 1.40},
+            {"word": "to", "start": 1.40, "end": 1.41},
+            {"word": "build.", "start": 1.41, "end": 1.80},
+            {"word": "Next", "start": 1.80, "end": 2.00},
+            {"word": "line", "start": 2.00, "end": 2.40},
+        ]
+
+        def _parse_cs(ts: str) -> int:
+            h, m, s = ts.split(":")
+            sec, cs = s.split(".")
+            return int(h) * 360000 + int(m) * 6000 + int(sec) * 100 + int(cs)
+
+        for anim in ("wordpop", "pop", "fade", "slide", "bounce", "none"):
+            for style in ("classic", "plate", "neon", "shadow", "minimal"):
+                ass = subtitles.build_ass(
+                    tricky_words, 0.0, 3.0, animation=anim, sub_style=style, show_hook=False,
+                )
+                layer0 = []
+                for line in ass.splitlines():
+                    if line.startswith("Dialogue: 0,"):
+                        parts = line.split(",", 4)
+                        s_cs, e_cs = _parse_cs(parts[1]), _parse_cs(parts[2])
+                        self.assertGreater(e_cs, s_cs, f"Empty/reversed event in {anim}/{style}: {line}")
+                        layer0.append((s_cs, e_cs, line))
+                self.assertTrue(layer0, f"No dialogue emitted for {anim}/{style}")
+                for prev, cur in zip(layer0, layer0[1:]):
+                    self.assertLessEqual(
+                        prev[1], cur[0],
+                        f"Overlapping Sub lines in {anim}/{style}: {prev[2]} vs {cur[2]}",
+                    )
+
 
 class TestWaveformBenchmarkBuiltinBgmAndEndpointsV220(unittest.TestCase):
     def test_h264_mf_args_and_benchmark_encoders(self) -> None:

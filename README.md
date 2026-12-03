@@ -4,7 +4,7 @@
 
 ## Скачать
 
-- **Windows 10/11 (x64):** [последний релиз v2.2.0](https://github.com/Milyka/ViralCut2/releases/latest)
+- **Windows 10/11 (x64):** [последний релиз на GitHub](https://github.com/Milyka/ViralCut2/releases/latest)
 - Распакуйте архив и запустите `KrlzCut.exe` (FFmpeg, Whisper Small и шрифты уже внутри).
 
 ## Что внутри

@@ -1258,9 +1258,16 @@ def rerender_clip(clip_id: str, payload: Dict[str, Any],
                 "sub_size", "sub_font", "sub_position", "sub_offset", "sub_free", "sub_speed",
                 "sub_anim", "sub_style", "sub_outline", "sub_outline_width", "sub_outline_color",
                 "cut_pauses", "game_layer", "watermark", "intro_asset_id", "outro_asset_id",
-                "bgm", "punch_in_zoom", "auto_dual_split", "speed", "loudnorm"):
+                "bgm", "punch_in_zoom", "auto_dual_split", "auto_stream_split", "pip", "speed", "loudnorm"):
         if key in payload and payload[key] is not None:
             settings[key] = payload[key]
+    if "pip" in payload:
+        if payload["pip"] is False or payload["pip"] is None:
+            settings["pip"] = False
+        elif isinstance(payload["pip"], dict):
+            from . import pip as _pip
+
+            settings["pip"] = _pip.normalize_pip_config(payload["pip"]) or False
     if "game_layer" in payload and payload["game_layer"] is None:
         settings["game_layer"] = None
     elif "game_layer" in payload and isinstance(payload["game_layer"], dict):

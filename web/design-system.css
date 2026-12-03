@@ -864,10 +864,32 @@ input[type="range"] {
   border-right: 1px solid var(--border);
   padding: 16px 20px;
 }
+.mega-canvas-wrap {
+  flex: 1 1 auto;
+  min-height: 210px;
+  overflow: hidden;
+  padding: 2px 0;
+}
 .mega-viewport {
+  height: 100%;
+  width: auto;
+  max-height: min(460px, 100%);
+  max-width: 100%;
   border-radius: var(--r-lg);
   border: 1px solid var(--border-strong);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+}
+.mega-viewport[data-aspect="16:9"],
+.mega-viewport[data-aspect="21:9"] {
+  width: 100%;
+  height: auto;
+}
+.mega-sub-overlay.preview-cover .sub-cue-inner {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  background: rgba(10, 10, 11, 0.84);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.65);
 }
 .mega-pane.game-pane {
   border-top: 2px solid var(--action);
